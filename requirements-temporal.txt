@@ -1,0 +1,2 @@
+# Optional dependency for the Temporal development spike; tested version.
+temporalio==1.38.0

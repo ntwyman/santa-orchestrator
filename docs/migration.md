@@ -5,7 +5,13 @@ Local SQLite ledger, manual CLI, synthetic workers, restart and concurrency
 tests. No changes to existing Santa repositories, agent identities, budgets,
 or scheduled tasks. Shadow handoff parser is read-only.
 
-## Phase 2 — shadow adoption
+## Phase 2 — Temporal vertical slice and shadow adoption
+
+Temporal was selected as the durable engine. Implement an optional single
+allocation Workflow and simulated Activity; test replay, approvals and holds
+against a real development server, then build a portfolio budget workflow.
+Keep SQLite as a reference model; do not build a second distributed engine.
+See [Temporal spike](temporal-spike.md).
 On a clean, separate checkout, read pinned current handoff files. Compare
 each observed allocation and receipt with existing supervisor's ledger.
 Record discrepancies, do not convert existing live allocations into runnable
@@ -32,8 +38,8 @@ work, quota-aware availability, durable status and dashboard. Measure
 waiting time, task completion, actionable proof findings, duplication,
 model/CPU consumption and operator intervention. Explicitly halt when
 verified bounds match. Keep Git for durable artifacts, not operational
-locks or secrets. Consider Temporal when distributed recovery requirements
-justify its service footprint.
+locks or secrets. Use Temporal for distributed recovery, subject to the production and security
+gates in the spike's ADR.
 
 ## Success criteria
 A worker crash or director quota outage never silently loses a research

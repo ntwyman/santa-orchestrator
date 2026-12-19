@@ -13,6 +13,16 @@ synthetic end-to-end exercise. A read-only shadow adapter can interpret the
 existing Codex handoff contract. Live CLI adapters and an authenticated network
 control plane are next, after operator approval and tests.
 
+## Architecture direction: Temporal
+
+The owner selected Temporal as the durable orchestration engine. The SQLite
+implementation below remains an executable policy/reference model, not a
+second production scheduler. The optional [Temporal development
+spike](docs/temporal-spike.md) demonstrates an approved synthetic research
+allocation, one non-retrying Activity, independent review, and durable
+recovery. It uses Temporal's own dashboard and task queues. No live
+research is dispatched. See that document for setup and tests.
+
 ## Quick start (Python 3.10+, standard library only)
 
 Run in the repository root:
