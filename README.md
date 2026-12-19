@@ -10,8 +10,9 @@ prototype.
 network services, new API charges, credential changes or background processes
 are required. The first phase implements the ledger, task protocol and a
 synthetic end-to-end exercise. A read-only shadow adapter can interpret the
-existing Codex handoff contract. Live CLI adapters and an authenticated network
-control plane are next, after operator approval and tests.
+existing Codex handoff contract. A synthetic subprocess adapter and CLI inventory are available; real CLI
+execution and an authenticated network control plane are next, after
+operator approval and tests.
 
 ## Architecture direction: Temporal
 
@@ -24,7 +25,9 @@ recovery. It uses Temporal's own dashboard and task queues. No live
 research is dispatched. See that document for setup and tests. The
 [portfolio spike](docs/temporal-portfolio.md) adds bounded multi-allocation
 parallelism, dependencies, and aggregate reservation within a single
-Temporal workflow; it remains synthetic.
+Temporal workflow; it remains synthetic. See the [worker adapter](docs/worker-adapter.md)
+for process-level fixture tests and CLI preflight, and the [controller host
+plan](docs/controller-host.md) for the Apple Silicon deployment gates.
 
 ## Quick start (Python 3.10+, standard library only)
 

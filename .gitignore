@@ -8,3 +8,4 @@ __pycache__/
 *.token
 .venv/
 .temporal-state/
+.worker-state/

@@ -20,7 +20,10 @@ Record discrepancies, do not convert existing live allocations into runnable
 tasks. Test shadow mode with real document snapshots and record fingerprints.
 
 ## Phase 3 — adapters and fault injection
-Add subprocess adapters with fake runners before real model execution.
+The [synthetic subprocess adapter](worker-adapter.md) and read-only CLI
+preflight are now implemented. Add provider-specific adapters only after
+preflight and the remaining safety gates. The [controller deployment
+plan](controller-host.md) targets an M1 Mac with Docker.
 Validate crash before spawn, crash after spawn, quota, failed publication,
 lease expiry, double receipt and budget exhaustion. Require explicit
 operator approval for real model invocations; do not change auth or billing.
