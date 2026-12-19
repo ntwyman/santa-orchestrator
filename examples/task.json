@@ -1,0 +1,12 @@
+{
+  "id": "DEMO-001",
+  "title": "Verify a synthetic test fixture",
+  "objective": "Exercise the orchestration protocol, not solve Santa",
+  "acceptance": "Report reproducible evidence and obtain independent review",
+  "input_ref": "demo:synthetic-v1",
+  "capability": "solver",
+  "priority": 10,
+  "cpu_seconds": 15,
+  "wall_seconds": 120,
+  "depends_on": []
+}

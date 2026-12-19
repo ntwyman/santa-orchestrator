@@ -1,0 +1,7 @@
+{
+  "outcome": "no_gain",
+  "summary": "Synthetic test only.",
+  "cpu_seconds": 1,
+  "reproduce": "python3 -m examples.demo",
+  "artifacts": ["demo:synthetic-v1"]
+}
