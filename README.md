@@ -28,6 +28,8 @@ parallelism, dependencies, and aggregate reservation within a single
 Temporal workflow; it remains synthetic. See the [worker adapter](docs/worker-adapter.md)
 for process-level fixture tests and CLI preflight, and the [controller host
 plan](docs/controller-host.md) for the Apple Silicon deployment gates.
+A [local-only Docker deployment pilot](deployment/README.md) is prepared
+for on-host validation, not yet certified for actual or remote workers.
 
 ## Quick start (Python 3.10+, standard library only)
 
