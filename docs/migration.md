@@ -9,7 +9,9 @@ or scheduled tasks. Shadow handoff parser is read-only.
 
 Temporal was selected as the durable engine. Implement an optional single
 allocation Workflow and simulated Activity; test replay, approvals and holds
-against a real development server, then build a portfolio budget workflow.
+against a real development server, then build a portfolio budget workflow (now implemented and tested in
+[the portfolio spike](temporal-portfolio.md); cross-portfolio authorization
+remains outstanding).
 Keep SQLite as a reference model; do not build a second distributed engine.
 See [Temporal spike](temporal-spike.md).
 On a clean, separate checkout, read pinned current handoff files. Compare

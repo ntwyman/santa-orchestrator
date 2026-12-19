@@ -105,10 +105,10 @@ production or network deployment was tested.
 
 ## Explicit limitations and next gates
 
-- No aggregate portfolio/session budget across simultaneous workflows yet.
-  Temporal's workflow history is canonical for this slice; do not use SQLite
-  as a competing scheduler. Add one durable portfolio workflow that reserves
-  aggregate authorization before launching child workflows.
+- The [portfolio spike](temporal-portfolio.md) now reserves shared CPU and
+  attempt budgets and coordinates several Activities within one Workflow.
+  No aggregate budget across simultaneous portfolios yet. Temporal history
+  is canonical; do not use SQLite as a competing scheduler.
 - No real worker adapters or subprocess fencing. A timeout does not establish
   that an external process stopped; a human reconciles hold before a distinct
   new approved allocation. Never turn on automatic retry of real agent

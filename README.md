@@ -21,7 +21,10 @@ second production scheduler. The optional [Temporal development
 spike](docs/temporal-spike.md) demonstrates an approved synthetic research
 allocation, one non-retrying Activity, independent review, and durable
 recovery. It uses Temporal's own dashboard and task queues. No live
-research is dispatched. See that document for setup and tests.
+research is dispatched. See that document for setup and tests. The
+[portfolio spike](docs/temporal-portfolio.md) adds bounded multi-allocation
+parallelism, dependencies, and aggregate reservation within a single
+Temporal workflow; it remains synthetic.
 
 ## Quick start (Python 3.10+, standard library only)
 
