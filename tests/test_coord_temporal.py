@@ -263,6 +263,26 @@ class CoordinatorTests(Base):
                                            **{"fake-alpha": {"attempt": "crash"}})
         self.assertEqual(result["state"], "expired")
 
+    async def test_paused_then_expired_run_completes(self):  # review finding 1
+        async def act(h, director, agents):
+            await self.until(h, lambda b: b["agents"][DIRECTOR]["busy"])
+            await h.execute_update(Coordinator.pause)
+            director.release.set()
+        result, _, counts = await self.run_case([("wait", CHAIN[0])], env=envelope(duration_seconds=120),
+                                                actions=act)
+        self.assertEqual((result["state"], result["paused"]), ("expired", True))
+        self.assertEqual(result["tasks"]["a"]["state"], "ready")
+        self.assertNotIn(ATTEMPT, counts)
+
+    async def test_workflow_cancellation_records_uncertain_turn(self):
+        async def act(h, director, agents):
+            await self.until(h, lambda b: b["agents"][DIRECTOR]["busy"])
+            await h.cancel()
+        result, _, _ = await self.run_case([("wait", CHAIN[0])], actions=act)
+        self.assertEqual(result["state"], "cancelled")
+        self.assertEqual(result["agents"][DIRECTOR]["reason"], "timeout")
+        self.assertEqual(result["tasks"], {})
+
     async def test_task_budget_exhaustion(self):  # A1
         env = envelope(max_tasks=2)
         result, _, counts = await self.run_case(

@@ -182,7 +182,13 @@ class CycleTests(Harness):
         self.b.paused = True
         self.assertEqual(self.b.dispatchable(), [])
         self.assertFalse(self.b.wants_director())
-        self.assertFalse(self.b.finished(True, False))
+        self.assertFalse(self.b.finished(False, False))  # paused, not expired: stays open
+
+    def test_paused_run_can_finish_after_expiry(self):  # review finding 1
+        self.turn(prop("a"))
+        self.b.paused, self.b.state = True, "expired"
+        self.assertTrue(self.b.finished(True, False))
+        self.assertFalse(self.b.finished(True, True))  # still waits for in-flight work
 
 
 class FailureTests(Harness):

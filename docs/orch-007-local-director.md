@@ -511,6 +511,20 @@ TEMPORAL_INTEGRATION=1 TEMPORAL_PERSISTENCE=1 "$SDK_PY" -m unittest discover
     # 200 run, OK, 4 skipped (ORCH_COMBINED, Codex's harness)
 ```
 
+**Review R1** (Braveheart's [review](https://github.com/ntwyman/santa-orchestrator/issues/10#issuecomment-7894384695) of `8b5d717`):
+1. Liveness: fixed. A paused run can now complete after expiry, because
+   `finished()` ignores `pause` once expired. There is a pure test. Two
+   time-skipping tests were added and **not yet run** (server runs are paused):
+   pause then expiry, and workflow cancellation.
+2. **Stale-turn semantics, as built:** a turn is stale only if it does not echo
+   the `turn_id` and `snapshot_version` it was given. A board that moved on
+   during the turn does not make it stale, because every proposal is re-checked
+   against the live board. This amends §4.1's "discarded if `snapshot_version`
+   is no longer current", which could starve the director on a busy board.
+3. Coverage: as listed above. Cancellation now has a test, not yet run.
+4. Nit, deferred: a run whose director is unavailable still ends `done`. The
+   reason shows in `needs_operator`.
+
 **Not claimed:**
 - exactly-once process execution: the tests show no duplicate *dispatch*;
 - authenticated roles: signals, Updates and agent names are assertions on an

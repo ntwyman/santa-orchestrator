@@ -383,7 +383,7 @@ class Board:
 
     def finished(self, expired, in_flight):
         """True only when nothing runs, nothing uncertain is outstanding and no progress is possible."""
-        if in_flight or self.paused or self.uncertain():
+        if in_flight or (self.paused and not expired) or self.uncertain():  # pause cannot outlive expiry
             return False
         open_work = any(self.tasks[t]["state"] not in TERMINAL for t in self.order)
         return expired or not (open_work or self.wants_director())
