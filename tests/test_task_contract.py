@@ -156,3 +156,41 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(decode_receipt(path.read_bytes()), reply)
         self.assertIsNone(self.fixture.execute(self.scope, lambda: False)["receipt_sha256"])
         self.assertEqual(decode_receipt(path.read_bytes()), reply)
+
+    def test_receiptless_transport_roundtrip(self):
+        original = hold(self.scope, "permit_mismatch")
+        wire = receipt_bytes(original)
+        decoded = decode_receipt(wire)
+        self.assertEqual(decoded, original)
+        self.assertIs(validate(decoded, self.scope), decoded)
+        self.assertIsNone(decoded["receipt_sha256"])
+        changed = receipt_bytes(dict(original, reason="cancelled"))
+        # Both reasons are legal. Only the separately pinned wire hash
+        # distinguishes this substitution in transit.
+        self.assertNotEqual(digest(wire), digest(changed))
+        self.assertEqual(receipt_bytes(decoded), wire)
+
+    def test_malformed_hold_cannot_bypass_validation(self):
+        original = hold(self.scope, "already_reserved")
+        missing = dict(original)
+        del missing["execution"]
+        for bad in (missing, dict(original, extra=True), dict(original, reason="other"),
+                    dict(original, provider_reason="unknown"), dict(original, reason=[]),
+                    dict(original, permit=dict(self.scope, simulated=1)),
+                    dict(original, permit=dict(self.scope, attempt=str(uuid4()))),
+                    dict(original, evidence=False), dict(original, execution={}),
+                    dict(original, state="awaiting_review")):
+            decoded = decode_receipt(receipt_bytes(bad))
+            self.assertIsNot(validate(decoded, self.scope), decoded)
+            self.assertEqual(validate(decoded, self.scope)["reason"], "invalid_receipt")
+            if bad.get("evidence") is not None or bad.get("execution") is not None or bad["state"] != "hold":
+                self.assertIsNotNone(decoded["receipt_sha256"])
+
+    def test_evidence_digest_survives_decode(self):
+        for cancelled in (False, True):
+            worker = Fixture(self.root, self.spec, self.run, "c"*32, str(uuid4()))
+            result = worker.execute(worker.expected, lambda: cancelled)
+            raw = receipt_bytes(result)
+            decoded = decode_receipt(raw)
+            self.assertEqual(decoded["receipt_sha256"], digest(raw))
+            self.assertIs(validate(decoded, worker.expected), decoded)

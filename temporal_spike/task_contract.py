@@ -170,6 +170,13 @@ def decode_receipt(raw):
         raise ValueError("excessive nesting") from exc
     if type(body) is not dict or receipt_bytes(body) != raw:
         raise ValueError("noncanonical receipt")
+    # A transport always hashes raw bytes separately. A receiptless hold
+    # asserts no execution evidence. Call validate with the controller pin
+    # and trusted registry before using any decoded message.
+    if (body.keys() == Hold.__annotations__.keys() - {"receipt_sha256"}
+            and body["state"] == "hold" and body["evidence"] is None
+            and body["execution"] is None):
+        return dict(body, receipt_sha256=None)
     return dict(body, receipt_sha256=digest(raw))
 
 
