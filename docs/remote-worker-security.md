@@ -1,6 +1,14 @@
 # Remote worker connectivity: threat model and proposal (ORCH-006)
 
-Status: **proposal and offline harness only, revision R1.** Nothing here has been deployed.
+Status: **proposal and offline harness only, revision R2.** Nothing here has been deployed.
+
+> **Current decision (R2, Director 2026-12-20 16:14 UTC):** the first remote
+> experiment uses **restricted controller-initiated SSH**. See
+> [ADR 0001](adr/0001-restricted-ssh-fixture-transport.md) and the
+> [operator runbook](remote-worker-ssh-runbook.md). The gateway (option E)
+> and its harness are **reference and fallback only**: not production
+> approved, and no further gateway, ledger or PKI engineering. Where older
+> sections below say "recommended", they record the R0 position.
 The loopback-only Temporal, UI and database deployment stays as it is. No real
 certificates, network changes, public endpoints or credentials are involved.
 [Allocation](../coordination/ORCH-004-006.md) · [Report](../coordination/ORCH-006-report.md)
@@ -96,7 +104,7 @@ compromise, and hardening the operator's own workstation.
 | B. SSH local forward to 17233 | SSH keys or certificates | none beyond SSH | **no**, same as A | key removal or KRL | enable an SSH server on the controller |
 | C. Temporal frontend mTLS (`requireClientAuth`, `clientCaFiles`) [2] | client certificate | **none** without an Authorizer: authentication only [1][2] | **no** | short lifetime only. No CRL/OCSP documented, and TLS config changes need a server restart [2] | new server TLS config |
 | D. C plus the built-in Authorizer and JWT ClaimMapper [1][2] | client certificate plus JWT | per **namespace** roles (read, write, worker, admin) plus system role. No task-queue scope documented [1][2] | yes, if workers get only worker-type roles and approvals live in a namespace they can't write | token expiry, JWKS refresh (`refreshInterval` defaults to 0: never) [2] | run a token issuer and JWKS. Mapping **certificate subjects** to roles needs a custom ClaimMapper compiled into a custom Go server [1] |
-| **E. Controller-side worker gateway (recommended for stage 1)** | client certificate, TLS 1.3, CRL required | closed per-identity allowlist; the worker acts only on its own offered attempts (demonstrated) | **yes**: workers never reach Temporal | CRL plus live deny list plus short lifetime plus overlay removal (demonstrated, apart from the overlay) | none to Temporal. A new small service on the controller, bound only to the overlay address |
+| **E. Controller-side worker gateway (R0 recommendation; now reference and fallback only)** | client certificate, TLS 1.3, CRL required | closed per-identity allowlist; the worker acts only on its own offered attempts (demonstrated) | **yes**: workers never reach Temporal | CRL plus live deny list plus short lifetime plus overlay removal (demonstrated, apart from the overlay) | none to Temporal. A new small service on the controller, bound only to the overlay address |
 
 Notes on A–D:
 - **Tailscale.** Grants deny by default, take `src`, `dst` and `ip` such as
@@ -156,7 +164,7 @@ client mid-run leaves a hold, and `inspect` returns the receipt. Fail, and
 revisit E, if Remote Login cannot be confined to the overlay, or if any
 refusal above does not hold.
 
-## 4. Recommendation (R0, kept for the record; see §3a for R1)
+## 4. Gateway design (R0 recommendation, kept as the fallback; superseded by ADR 0001)
 
 ### Stage 1 (initial remote pilot): one authorized worker, option E
 
@@ -439,7 +447,7 @@ real hosts only after Director review and Nick's approval:
     mapping used offline), including a deleted or replaced ledger file.
 12. If option S is chosen (§3a), its experiment replaces checks 4 and 6–8.
 
-## 8. Staged operator runbook (stops before deployment)
+## 8. Staged operator runbook for the gateway (R0; superseded by the [SSH runbook](remote-worker-ssh-runbook.md))
 
 Each stage ends with evidence posted for Director review. Nothing proceeds
 without Nick's approval of that stage. Rollback at any stage: stop the

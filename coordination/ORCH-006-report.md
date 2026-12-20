@@ -7,6 +7,59 @@ branch `orch/006-remote-security`, from base `37e797b`. I made no deployment,
 network or credential change, did not touch the loopback Temporal stack, ran
 no provider, and did not edit ORCH-004 or ORCH-005 files.
 
+## R2 (Director decision on PR #8 at `7248a2f`, 16:14 UTC)
+
+Status: **READY_FOR_DIRECTOR_REVIEW.** Branch `orch/006-remote-security`,
+continuing from `7248a2f`. Offline only: no real SSH login, Remote Login
+change, key creation, overlay, deployment, provider call, merge or new
+references. The receiptless-hold contract fix is Codex's and is not touched
+here.
+
+**Delivered**
+- [ADR 0001](../docs/adr/0001-restricted-ssh-fixture-transport.md):
+  - the decision, why, consequences and known limits;
+  - fallback criteria to the gateway, and when to revisit native Temporal;
+  - reversal steps.
+- [Operator runbook](../docs/remote-worker-ssh-runbook.md):
+  - §1, facts Nick must supply (I1–I7);
+  - §2, connectivity order, using an existing LAN or VPN before any new
+    overlay;
+  - §3, configuration templates: separate account, `Match` block,
+    `restrict,from=,expiry-time=,command=` key line, pinned host key, the
+    exact controller `ssh` command;
+  - §4, controller outcome table and reconciliation by `inspect`;
+  - §5, offline checks already demonstrated (D1–D7);
+  - §6, actual-host checks still required (H1–H10, including listener
+    confinement H5);
+  - §7, rollback.
+- `remote_security/ssh_entry.py`: the fixed forced-command entry point.
+  - It has two verbs, `execute` and `inspect <uuid4>`, from
+    `SSH_ORIGINAL_COMMAND` only.
+  - `execute` reads a strict canonical permit from stdin (at most 4096
+    bytes) and re-derives it with the frozen contract's `permit()`/`same()`
+    before reserving anything.
+  - It runs the existing local fixture under its same-host fence and writes
+    the exact canonical receipt to stdout.
+  - `inspect` is read-only, with private-file checks.
+  - Exit codes are closed. It has no network, Temporal or subprocess use of
+    its own.
+- `tests/test_ssh_entry.py`: 8 tests covering D1–D7.
+- `docs/remote-worker-security.md`: an R2 banner. The R0 "recommended
+  gateway" wording is now marked reference and fallback, and the gateway
+  runbook is marked superseded.
+
+**Tests:**
+- `python3 -W error::ResourceWarning -m unittest tests.test_ssh_entry`:
+  8/8.
+- `tests.test_remote_security`: 41/41, unchanged.
+- `python3 -m unittest discover`: 201 run, OK, 38 skipped (opt-in Temporal).
+- `python3 -m examples.demo`: exit 0.
+
+**Not demonstrated:** OpenSSH behaviour itself, host-key pinning, listener
+confinement, real disconnect signals, macOS specifics (the `sshd_config.d`
+include, launchd listening on all interfaces, the Python version). These are
+H1–H10 and inventory items I1–I7.
+
 ## R1 revision (Director review of 12:25 on PR #8, AC-001 note of 15:17)
 
 Status: **READY_FOR_DIRECTOR_REVIEW.** Same branch, base `37e797b`, with the
