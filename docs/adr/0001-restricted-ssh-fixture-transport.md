@@ -83,9 +83,18 @@ These points are from §3a.
 
 ## Consequences and known limits
 
-- **Inbound listener.** The worker must accept an inbound `sshd` connection.
-  Confining that listener to the approved path is the experiment's main
-  open risk (runbook §6, check H5).
+- **Inbound listener (operator decision, 2026-12-20).** The worker accepts
+  inbound `sshd` on the home LAN. Nick chose **not** to restrict port 22 to
+  the controller's address, because admins use SSH from other devices too.
+  For the fixture account, confinement is therefore at authentication, not
+  at the network:
+  - key-only authentication;
+  - `from=` pinned to the controller's reserved address;
+  - `ForceCommand` and `restrict`;
+  - the account switched off outside the experiment window.
+
+  Admin accounts should be key-only. This is weaker than a network-level
+  filter, and it is an accepted risk (runbook §1, checks H4b, H5, H5b).
 - **Revocation affects new sessions only.** Deleting the key line,
   `expiry-time` or `RevokedKeys` stops new sessions. An open session runs
   until the entry point exits; the fixture wall is 60 s. sshd has no total
@@ -101,7 +110,7 @@ These points are from §3a.
 
 **Fall back to the gateway (option E)** if any of these hold on the real
 hosts:
-1. The sshd listener can't be confined to the approved private path (H5).
+1. The fixture account can authenticate from anywhere other than the controller, or while switched off (H5, H5b).
 2. A client can run anything other than the entry point, or get a PTY or a
    forward (H2, H3).
 3. Host-key pinning can't be enforced non-interactively (H1).

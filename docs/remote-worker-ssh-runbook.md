@@ -33,35 +33,36 @@ Until these are answered, only the offline work in §5 is possible.
 | I3 | Remote Login on, admins only, can change | Change "Only these users" to administrators **plus** `santa-fixture`. That widens access by exactly one restricted account. The admin SSH access already there is not part of this experiment. |
 | I4 | A dedicated account can be created | Use a standard, non-admin `santa-fixture` account. |
 | I5 | Same home LAN; controller has no fixed address yet | **A DHCP reservation for the Mac Studio is needed**, because `from=` and the `pf` rule key on it. The controller reaches the MacBook by its LAN address or `.local` name; the pinned host key, not the address, identifies it. |
-| I6 | No VPN | Path 1 in §2: same LAN plus `pf`, with no new install. The experiment runs only at home. |
-| I7 | `pf` not in use | A dedicated anchor is possible. Whether it persists across reboot on macOS 26 is to be confirmed in stage B. |
+| I6 | No VPN | Path 1 in §2: same LAN, with no new install. The experiment runs only at home. |
+| I7 | `pf` not in use | Not used: Nick decided against a port filter (decision 1 below). |
 
-**Two points for Nick to decide before stage B:**
-1. **Port 22 and admin SSH.** A `pf` rule that admits port 22 only from the
-   Mac Studio would also block admin SSH from any other device. The
-   alternative is a rule that applies to the fixture account only, which
-   `pf` can't express (it filters by address and port, not by user). In
-   that case confinement relies on `from=` plus key-only authentication,
-   and H5 changes from "no TCP connection" to "authentication refused".
-   The ADR treats that as weaker. Recommendation: accept the
-   controller-only port 22 rule for the experiment window, and keep admin
-   access at the console.
-2. **Away from home.** On another network, a device could hold the same
-   private address as the Mac Studio. `from=` and `pf` then admit that
-   address, and only the key stops it. So either turn the fixture
-   account's Remote Login entry off when the MacBook leaves home, or accept
-   key-only protection there. Recommendation: switch it off outside the
-   experiment window (runbook §7 step 1), and add an H5b check off the
-   home network.
+**Nick's decisions (2026-12-20):**
+1. **No port filter.** SSH to the MacBook stays reachable from other
+   devices, as it is today for admins, provided access is key-based. So
+   there is no `pf` rule. Confinement for the fixture account rests on:
+   - key-only authentication (`AuthenticationMethods publickey` in the
+     `Match` block);
+   - `from=` pinning the Mac Studio's reserved address;
+   - `ForceCommand` and `restrict`.
+
+   Check H5 therefore becomes "from any other device, the fixture account
+   is refused at authentication", not "no TCP connection". This is weaker
+   than the ADR's original criterion, and the ADR records it as an
+   operator-accepted risk. It is also why admin accounts should be
+   key-only (H4b).
+2. **Off when away.** The fixture account's Remote Login entry is switched
+   off whenever the experiment isn't running, including away from home
+   (§7 step 1). Check H5b confirms it.
 
 ## 2. Connectivity choice: existing paths before any overlay
 
-Take the first option that passes check H5 (the listener is confined).
+Take the first option that passes check H5.
 
-1. **Same private LAN, existing:** reach the worker on the LAN address only
-   when both machines are home. Add a `pf` rule that allows TCP 22 only from
-   the controller's reserved address. No install. Not available while the
-   MacBook roams, and the experiment just doesn't run then.
+1. **Same private LAN, existing (chosen):** reach the worker on the LAN
+   address only when both machines are home. No install and no port filter
+   (Nick's decision 1). The fixture account is enabled only for the
+   experiment window, and the experiment doesn't run while the MacBook
+   roams.
 2. **An overlay or VPN already installed (I6):** use it only if its policy can
    limit the controller → worker:22 path to the controller alone.
 3. **A new overlay (Tailscale or WireGuard):** needs Nick's separate approval
@@ -161,22 +162,22 @@ pass/fail for the Director.
 | H2 | `ssh … 'sh -c id'`, `ssh … -t`, a `-L`/`-R`/`-D` forward, `scp`, `sftp` | entry point exits 64 or the forward is refused; no shell, no PTY |
 | H3 | Another key, the right key from another address, an expired key (`expiry-time` in the past), a password login | refused at authentication |
 | H4 | Any other account on the MacBook, with any method | unchanged from I3; never newly allowed |
-| H5 | **Listener confinement:** from another LAN device, TCP to the MacBook's port 22 | no TCP connection (packet filter), not merely an authentication failure |
-| H5b | Off the home network, with the fixture entry switched off as decided above | `santa-fixture` can't authenticate; port 22 behaves as decided for admins |
+| H5 | **Fixture account confinement:** from another LAN device, using the controller's key and then any other key, log in as `santa-fixture` | refused at authentication (`from=` mismatch or wrong key); no command runs. Port 22 itself stays open by Nick's decision |
+| H4b | Admin accounts: try a password login | refused (`PasswordAuthentication no`). If Nick keeps admin password login, record that as an accepted risk outside this experiment |
+| H5b | Off the home network, with the fixture account switched off | `santa-fixture` can't authenticate by any method |
 | H6 | `execute` with the fixture permit, then the same permit again | one run; the second is `already_reserved` |
 | H7 | Kill the controller's `ssh` mid-run, then `inspect` | hold recorded; `inspect` returns the receipt or `RESERVED`; nothing is retried |
 | H8 | From the worker account: reach the controller's Temporal (`17233`), UI (`18080`) or database | no route and no credential |
 | H9 | Delete the key line during an open session, then reconnect | open session ends by the fixture wall; the reconnect is refused |
 | H10 | Rollback (§7), then retry H3 | refused; Remote Login off as before |
 
-H5 or H2 failing means falling back to the gateway (ADR, fallback criteria).
+H5, H5b or H2 failing means falling back to the gateway (ADR, fallback criteria).
 
 ## 7. Rollback (any stage)
 
 **Worker**
 - Turn Remote Login off, or restore the account list from I3.
 - Delete `santa-fixture.conf`, the account and its home directory.
-- Remove the `pf` anchor.
 
 **Controller**
 - Delete the dedicated key and the pinned `known_hosts`.
