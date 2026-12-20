@@ -1,0 +1,25 @@
+# Architecture challenge AC-001 — agent runtime, workspaces and compute
+
+2026-12-20. Independent documentation-based research commissioned by Nick's director under [the challenge gate](architecture-challenge.md). No product was installed or tested, and no operational changes are authorized. Status: recommendations recorded; product selection and deployment pending evidence and operator approval.
+
+## Findings and recommended disposition
+
+| Decision | Established solution / alternative | Disposition and caveat |
+|---|---|---|
+| Workspace definition | [Development Container Specification](https://containers.dev/supporting), [Docker resource constraints](https://docs.docker.com/engine/containers/resource_constraints/), [Git worktree](https://git-scm.com/docs/git-worktree) | Start with pinned images and a clean clone or worktree. CPU rate is not total CPU-seconds; retain wall limits and evidence. No direct Docker/Podman socket to agents. No custom workspace platform. |
+| Remote workspace provisioning | [DevPod providers](https://devpod.sh/docs/managing-providers/add-provider), [Coder Terraform templates](https://coder.com/docs/templates) | DevPod illustrates a reusable Docker/SSH/Kubernetes/cloud mechanism, but [maintenance concerns](https://github.com/loft-sh/devpod/issues/1992) require diligence; not selected. Coder offers wider workspace lifecycle management with more operational/licensing considerations; revisit after repeated remote provisioning becomes necessary. |
+| Agent execution API | [Temporal Claude Agent SDK integration](https://docs.temporal.io/develop/python/integrations/claude-agent-sdk), [Temporal OpenAI Agents SDK integration](https://docs.temporal.io/develop/python/integrations/openai-agents), [Agent Client Protocol](https://agentclientprotocol.com/get-started/introduction) | Evaluate before extending custom adapters. Claude plugin documents remote connectors and recovery but repeats interrupted turns; our no-automatic-side-effect-retry policy must hold. SDK access/subscription auth, compatibility and cost remain unverified. ACP is an editor/agent interface, not policy/compute scheduling. |
+| Remote worker transport | [Temporal native security](https://docs.temporal.io/self-hosted-guide/security), [OpenSSH forced command/restrict](https://man.openbsd.org/sshd), ORCH-006 narrow gateway | Compare native Temporal authenticated/authorized worker against restricted controller-initiated SSH invoking a fixed approved adapter and inspecting/reconciling a pinned attempt. A private overlay or TLS alone is not authorization; prove negative cases. No raw shell/forwarding, arbitrary command, gateway expansion or credential exposure. Custom relay only if standard approaches fail requirements; no new queue/scheduler. |
+| Agent enrollment | Static versioned manifest, explicit operator enrollment/revocation; [Ansible inventory](https://docs.ansible.com/projects/ansible-core/devel/getting_started/get_started_inventory.html) if repetitive | Avoid discovery server and credential store; use existing least-privilege credential tooling. Keep identities and capabilities independent of runtime and host. |
+| Batch compute | [Kubernetes Jobs](https://kubernetes.io/docs/concepts/workloads/controllers/job/), [Nomad Docker driver](https://developer.hashicorp.com/nomad/docs/deploy/task-driver/docker) | Neither now; revisit on actual multi-host queued capacity or operational demand. Even one nonparallel Kubernetes Job can start twice, so retain attempt fencing. |
+| Storage | Git and existing bounded receipt/artifact storage | No object store/knowledge service until artifact scale/retention or retrieval needs justify one. |
+
+## Smallest useful next experiment (proposed, not authorized)
+
+Complete existing ORCH-004/005/006 fake-only passes and common contract. Then qualify a single preapproved synthetic task launched through Temporal in a disposable pinned container on an existing host. Test one remote trusted fixture using a standard transport only after review/operator permission. Validate exact input/output identity, cancellation/timeout, duplicate delivery and disconnect/restart reconciliation, denial of unapproved operations; retain receipts and note actual operational burden. No new infrastructure until these tests identify a concrete capability gap. Compare alternative transport designs on number of components, safety, restart behavior and maintenance before commitment.
+
+## What should remain project-specific
+
+Research task semantics, deterministic policy/budget authorization, scientific validators, agent identity/attempt and receipt binding, safe hold/reconciliation, review and publication gates. Reuse Temporal, OCI/devcontainer conventions, existing infrastructure provisioners, storage and access controls for the rest.
+
+No changes to already authorized offline revisions. No cloud platform, generalized provisioning broker, discovery service, new PKI service or new storage service is authorized. Further experiments or actual deployments require separate approval. RD-009 remains paused.
