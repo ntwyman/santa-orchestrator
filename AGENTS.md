@@ -16,3 +16,13 @@ Run python3 -m unittest discover -v and python3 -m examples.demo before claiming
 a working change. Any new state transition must include failure-path tests.
 An accepted experimental report is not equivalent to a verified mathematical
 certificate. Keep proof/evidence verification distinct from orchestration.
+
+## Architecture decisions
+
+Follow [the architecture challenge gate](docs/architecture-challenge.md).
+Before committing to a material new architectural decision, the director must
+commission an independent challenge agent to investigate established tools and
+simpler alternatives, including the option of building nothing. Record the
+challenge and decision rationale before approving implementation. This is not
+an additional approval requirement for routine fixes or already authorized
+offline revisions; it does not authorize live calls, installs or deployment.
