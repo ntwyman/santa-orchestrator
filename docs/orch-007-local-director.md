@@ -490,7 +490,15 @@ Not covered by a dedicated test:
 **Commands and results** (Mac Studio, Darwin arm64; standard Python 3.15.3;
 SDK Python 3.14.11 with `temporalio 1.38.0` in the existing approved venv;
 cached 1.38.0 test and dev server binaries via `TEMPORAL_TEST_SERVER_DIR`;
-loopback only; nothing installed):
+client connections on loopback; nothing installed).
+
+**Listener confinement was not verified.** `start_time_skipping` in SDK 1.38.0
+has no bind-IP option, so its server may have listened on all interfaces.
+`start_local` defaults to `127.0.0.1` with the UI off, but its actual listeners
+were not inspected. Server-enabled runs are paused until a loopback-bound
+variant with checked listeners exists. See the [correction on
+#10](https://github.com/ntwyman/santa-orchestrator/issues/10#issuecomment-7894367940).
+
 
 ```sh
 python3 -m unittest tests.test_coord_policy                    # 24/24 OK
