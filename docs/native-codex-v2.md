@@ -21,7 +21,17 @@ The foreground host process registers only these names.
 
 The workflow takes no task input. Its permit binds the fixed arithmetic task,
 workflow run UUID, attempt, worker label, simulation flag and 60-second wall
-limit. Start requests reject ID reuse. Only a matching operator decision
+limit. Start rejects ID reuse within Temporal retention. Before expiry Nick
+must securely export the pinned history and preserve the local file and
+digest separately. Keep the local reservation permanently.
+
+The host checks for prior signals and dispatches, queries awaiting_arm,
+then generates 128 random bits locally. The arm signal records this ID in
+history. The host confirms the exact armed permit before registering the
+activity worker. The bridge separately checks that local identity. A prior
+approval racing the history check cannot carry the fresh ID except by
+guessing it. An unexpected arm or state requires manual reconciliation.
+The nonce supplies freshness only. It is visible to local callers. Only a matching operator decision
 during the approval phase can dispatch one activity. Denial is terminal.
 A matching independent reviewer can accept or reject only after a valid
 receipt. Early, stale and wrong-role decisions have no effect. Approval and
@@ -55,7 +65,12 @@ local fence. Never start a replacement elsewhere.
 On any ambiguity, **stop and reconcile manually**. Inspect Temporal history
 and `~/.santa-orchestrator-native-v2/codex-readonly-v2/status.json` locally.
 Compare run IDs, decisions, execution state, return code, direct-child
-reaping, output sizes and hashes, answer and reported usage. A running PID
+reaping, output sizes and hashes, answer and reported usage. The successful history result binds the permit including arm ID to the
+exact local file by SHA-256. Policy reconstructs the file using sorted keys,
+two-space indentation, Python JSON defaults, UTF-8 and one trailing LF.
+The digest detects mismatches but provides no signature. Failure reasons
+are closed codes bound to the permit. Unknown replies hold as invalid.
+A running PID
 may be stale. Check external process and provider state separately. The
 local receipt describes execution only. Temporal owns final review. On
 lost acknowledgement or cancellation races a valid local receipt can coexist
@@ -115,22 +130,40 @@ TEMPORAL_INTEGRATION=1 TEMPORAL_PERSISTENCE=1 .venv/bin/python -m unittest disco
    ```
 
 4. In a second terminal query status. Check the UUID, worker label, attempt
-   and awaiting_approval state. To decline, use deny in place of approve.
+   and awaiting_approval state. Copy the arm_id printed by serve and
+   verify it against the query. To decline, use deny in place of approve.
    Approval may consume real quota.
 
    ```sh
    python -m worker_adapter.native_temporal status "$RUN"
-   python -m worker_adapter.native_temporal approve "$RUN"
+   ARM='replace-with-arm-id'
+   python -m worker_adapter.native_temporal approve "$RUN" "$ARM"
    ```
 
-5. A separate human reviewer should inspect awaiting_review, the receipt
-   and history, recompute the arithmetic and check usage. Only then send
-   accept or reject. The foreground worker exits with the final workflow
-   result. For a review-only restart use the same UUID and state directory
-   only after verifying a durable awaiting_review state and the completed
-   local receipt. Never restart a held or ambiguous execution.
+5. Nick owns operation and reconciliation. Compare the hash below with
+   result.receipt_sha256 in status and receipt_sha256 in the pinned
+   ActivityTaskCompleted payload. Check the same run and arm throughout.
+   The Director independently checks the receipt, history, usage and 6 × 7
+   before Nick sends acceptance. Substitute reject for a negative review.
+   On mismatch stop, preserve evidence and reconcile manually.
 
    ```sh
    python -m worker_adapter.native_temporal status "$RUN"
-   python -m worker_adapter.native_temporal accept "$RUN"
+   shasum -a 256 "$HOME/.santa-orchestrator-native-v2/codex-readonly-v2/status.json"
+   python -m worker_adapter.native_temporal accept "$RUN" "$ARM"
    ```
+
+6. If the foreground process exited after durable completion and before
+   review, verify the original identifiers and completed history first.
+   From the same account, with the prior worker stopped, run only
+
+   ```sh
+   python -m worker_adapter.native_temporal review-only "$RUN" "$ARM"
+   ```
+
+   This checks the active run, single activity completion and private local
+   receipt, then starts a control-only worker and checks awaiting_review.
+   Repeat step 5 in another terminal if confirmed. No live authorization,
+   activity registration or CLI invocation occurs. Never recover with serve.
+   Stale history, missing evidence, cancellation (even with exit code zero),
+   timeouts or an unexplained marker require manual reconciliation.

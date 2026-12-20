@@ -83,3 +83,38 @@ and end-to-end native service recovery have not been demonstrated.
 - Confirm the independent human reviewer, reconciliation owner and whether
   Nick should authorize a single CLI launch under the documented limits.
   No automatic next task or live launch follows PR creation.
+
+## 2026-12-20 · ORCH-001-R1 · READY_FOR_DIRECTOR_REVIEW
+
+This revision supersedes the initial review questions above. The Director
+conditionally accepts a single trusted account for this arithmetic probe.
+Nick owns operation and reconciliation. Director review of the evidence
+precedes Nick's acceptance. Roles remain unauthenticated. The restrictions
+and event checks are scoped only to this smoke test.
+
+- M1 adds a fresh local arm ID, separate approval and matching local bridge
+  check. A prior signal blocks arming. Tests inject a queued approval and
+  another after the history snapshot, and verify zero activity schedules.
+- M2 binds successes and closed hold codes to the armed permit. The pure
+  workflow checks bounded metadata and reconstructs the receipt digest.
+  Local review also requires exact file bytes. A failed publication holds.
+- Recovery replays only control work after validating a single completion.
+  Tests guard against subprocess launch and live authorization, check worker
+  registration, corrupt the receipt and replay the recovered workflow.
+  Ordinary serving refuses any existing marker. Concurrent reservation
+  losers now report already_reserved.
+- Keep CLI help inside the reservation to preserve the fence before any CLI
+  subprocess. A failed preflight may consume the attempt. No automatic retry.
+  Cancellation can overlap successful exit. Preserve both records and
+  reconcile manually. Export history before retention expiry as documented.
+
+Reproduced using the commands in the linked operator procedure. Standard
+discovery ran 118 in 5.915 s, OK (34 skipped). The demo passed with two
+accepted synthetic tasks and 14 audit events. With TEMPORAL_INTEGRATION=1,
+TEMPORAL_PERSISTENCE=1 and TEMPORAL_TEST_SERVER_DIR pointing at cached
+isolated binaries, full discovery ran 118 in 52.425 s, OK. The test server
+warned that heartbeat details might be lost on failure. No decision relies
+on retained heartbeat details. git diff --check passed.
+
+Pending Bauhaus re-review of this revision and Director disposition.
+No live authorization, merge, deployment change or solver work.

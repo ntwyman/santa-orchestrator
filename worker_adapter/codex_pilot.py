@@ -104,6 +104,10 @@ def run_pilot(root, executable, env, wall_seconds=60):
                      {"simulated": False, "approval": "explicit local operator"})
 
 
+class AlreadyReserved(RunnerError):
+    """Another delivery owns this attempt."""
+
+
 def _run_once(root, attempt, command, env, wall_seconds, metadata, cancelled=None,
               parser=interpret, verify_cli=False):
     """Private local launch primitive. Command and metadata must be adapter-owned."""
@@ -114,7 +118,7 @@ def _run_once(root, attempt, command, env, wall_seconds, metadata, cancelled=Non
     try:
         directory.mkdir(mode=0o700)
     except FileExistsError as exc:
-        raise RunnerError("pilot already reserved; do not delete or retry; inspect receipt") from exc
+        raise AlreadyReserved("pilot already reserved; do not delete or retry; inspect receipt") from exc
     fd = os.open(root, os.O_RDONLY)
     try: os.fsync(fd)
     finally: os.close(fd)
@@ -189,7 +193,7 @@ def main():
     try:
         root = Path.home() / ".santa-orchestrator-codex-pilot"
         if (root / ATTEMPT).exists():
-            raise RunnerError("pilot already reserved; inspect the local receipt")
+            raise AlreadyReserved("pilot already reserved; inspect the local receipt")
         check_cli(executable, env)
         root.mkdir(mode=0o700, exist_ok=True)
         report = run_pilot(root, executable, env)
