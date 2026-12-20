@@ -24,6 +24,36 @@ fingerprints in this repository. Keep them in the operator's private notes.
 
 Until these are answered, only the offline work in §5 is possible.
 
+### Answers from Nick (2026-12-20) and what follows from them
+
+| # | Answer | Consequence |
+|---|---|---|
+| I1 | MacBook macOS 26.7.3, Mac Studio macOS 26.6.2 | Whether `sshd_config.d` is included, and whether `sshd` is launchd socket-activated on all interfaces, is still to be confirmed on the MacBook in stage B (`sshd -T`, `launchctl print system/com.openssh.sshd`). |
+| I2 | Python 3.15.3 | Meets the ≥ 3.10 need. The exact interpreter path for `ForceCommand` is recorded privately, and must be owned by root or the fixture account, not writable by others. |
+| I3 | Remote Login on, admins only, can change | Change "Only these users" to administrators **plus** `santa-fixture`. That widens access by exactly one restricted account. The admin SSH access already there is not part of this experiment. |
+| I4 | A dedicated account can be created | Use a standard, non-admin `santa-fixture` account. |
+| I5 | Same home LAN; controller has no fixed address yet | **A DHCP reservation for the Mac Studio is needed**, because `from=` and the `pf` rule key on it. The controller reaches the MacBook by its LAN address or `.local` name; the pinned host key, not the address, identifies it. |
+| I6 | No VPN | Path 1 in §2: same LAN plus `pf`, with no new install. The experiment runs only at home. |
+| I7 | `pf` not in use | A dedicated anchor is possible. Whether it persists across reboot on macOS 26 is to be confirmed in stage B. |
+
+**Two points for Nick to decide before stage B:**
+1. **Port 22 and admin SSH.** A `pf` rule that admits port 22 only from the
+   Mac Studio would also block admin SSH from any other device. The
+   alternative is a rule that applies to the fixture account only, which
+   `pf` can't express (it filters by address and port, not by user). In
+   that case confinement relies on `from=` plus key-only authentication,
+   and H5 changes from "no TCP connection" to "authentication refused".
+   The ADR treats that as weaker. Recommendation: accept the
+   controller-only port 22 rule for the experiment window, and keep admin
+   access at the console.
+2. **Away from home.** On another network, a device could hold the same
+   private address as the Mac Studio. `from=` and `pf` then admit that
+   address, and only the key stops it. So either turn the fixture
+   account's Remote Login entry off when the MacBook leaves home, or accept
+   key-only protection there. Recommendation: switch it off outside the
+   experiment window (runbook §7 step 1), and add an H5b check off the
+   home network.
+
 ## 2. Connectivity choice: existing paths before any overlay
 
 Take the first option that passes check H5 (the listener is confined).
@@ -131,7 +161,8 @@ pass/fail for the Director.
 | H2 | `ssh … 'sh -c id'`, `ssh … -t`, a `-L`/`-R`/`-D` forward, `scp`, `sftp` | entry point exits 64 or the forward is refused; no shell, no PTY |
 | H3 | Another key, the right key from another address, an expired key (`expiry-time` in the past), a password login | refused at authentication |
 | H4 | Any other account on the MacBook, with any method | unchanged from I3; never newly allowed |
-| H5 | **Listener confinement:** from another LAN device, and from the MacBook's untrusted-network state, TCP to port 22 | no TCP connection (packet filter), not merely an authentication failure |
+| H5 | **Listener confinement:** from another LAN device, TCP to the MacBook's port 22 | no TCP connection (packet filter), not merely an authentication failure |
+| H5b | Off the home network, with the fixture entry switched off as decided above | `santa-fixture` can't authenticate; port 22 behaves as decided for admins |
 | H6 | `execute` with the fixture permit, then the same permit again | one run; the second is `already_reserved` |
 | H7 | Kill the controller's `ssh` mid-run, then `inspect` | hold recorded; `inspect` returns the receipt or `RESERVED`; nothing is retried |
 | H8 | From the worker account: reach the controller's Temporal (`17233`), UI (`18080`) or database | no route and no credential |
