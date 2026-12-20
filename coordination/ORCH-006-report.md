@@ -7,7 +7,38 @@ branch `orch/006-remote-security`, from base `37e797b`. I made no deployment,
 network or credential change, did not touch the loopback Temporal stack, ran
 no provider, and did not edit ORCH-004 or ORCH-005 files.
 
-## Delivered
+## R1 revision (Director review of 12:25 on PR #8, AC-001 note of 15:17)
+
+Status: **READY_FOR_DIRECTOR_REVIEW.** Same branch and base `37e797b`;
+previous head `bc0263c`. Still offline only: no deployment, networking,
+installs, credentials, provider calls or merges, and no ORCH-004/005 files
+edited.
+
+Each review point, and where it is answered:
+
+| Director point | R1 change | Evidence |
+|---|---|---|
+| `:memory:` ledger and monotonic deadlines lose fencing on restart | SQLite file, WAL, `synchronous=FULL`, wall-clock deadlines; fail-closed `startup()` against controller history; in-flight attempts become `held` (`restart`); late completions quarantined with bytes | restart, history-mismatch, missing-attempt, unreadable and foreign-file tests |
+| Offers had no expiry until claimed | explicit `offer_seconds`; poll and claim after expiry hold the attempt | offer-expiry test |
+| Claim refusal audit rolled back | every refusal written in its own transaction | read back through a separate SQLite connection |
+| Bind to exact permit, simulation/spec and principal; allowlist; no escalation | `offer` takes the v3r1 permit, checked against a configured registry; `claim`/`complete` require `permit_sha256`; worker names derive only from the certificate principal; principal allowlist | registry-mismatch (5 cases), bad-permit (10), principal and digest binding, fake-vs-live tests |
+| Receipt size/encoding with #6/#7; keep bytes and submitter | shared v3r1 envelope: exact bytes, strict base64, at most 16384 bytes; stored with digest, submitter and time | exact-bytes and 14 tamper cases; [proposal](shared-interface-v3r1-proposal.md) posted on #5 |
+| Remove or disable remote signal | removed; no signal or approval operation exists | test for all three roles |
+| Connection/resource limits; expiry and revocation in live sessions | connection cap, handshake, idle, per-session request and lifetime limits, 64 KiB frames; per-request `notAfter` and deny-list check closes the session | expiry, revocation, lifetime, cap, idle and request-cap tests |
+| Demonstrated vs planned | §5–§7 of the proposal mark each item; planned checks 11–12 added | proposal |
+| Decision comparison with Temporal-native and existing tunnel approaches | new §3a: native Temporal (D), restricted controller-initiated SSH (S), gateway (E). **R1 recommends S for stage 1**, with E as the fallback; a falsifying experiment is specified | proposal §3a, references [1][8] |
+
+**Tests:** `python3 -W error::ResourceWarning -m unittest tests.test_remote_security`:
+41 passed, three consecutive runs, about 25 s each.
+`python3 -m unittest discover`: 178 run, OK, 34 skipped (opt-in Temporal).
+`python3 -m examples.demo`: exit 0. `git diff --check`: clean.
+
+**Limits:** the history used in startup reconciliation is a fake mapping, not
+real Temporal history. Nothing about SSH, Temporal authorization or an overlay
+was run; this host has no `sshd`. The §3a cost estimates are mine, from
+documentation, not measurements.
+
+## Delivered (R0)
 
 - `docs/remote-worker-security.md`, covering:
   - a non-sensitive inventory and an operator checklist;

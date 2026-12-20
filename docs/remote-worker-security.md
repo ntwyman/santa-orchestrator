@@ -1,11 +1,19 @@
 # Remote worker connectivity: threat model and proposal (ORCH-006)
 
-Status: **proposal and offline harness only.** Nothing here has been deployed.
+Status: **proposal and offline harness only, revision R1.** Nothing here has been deployed.
 The loopback-only Temporal, UI and database deployment stays as it is. No real
 certificates, network changes, public endpoints or credentials are involved.
 [Allocation](../coordination/ORCH-004-006.md) · [Report](../coordination/ORCH-006-report.md)
 
-**In short:** a stock Temporal frontend with mTLS but no Authorizer gives
+**R1 change (read §3a first).** The Director's 12:25 review and AC-001 asked
+for a comparison with native Temporal authorization and with restricted,
+controller-initiated SSH. Having made it, I now recommend **restricted SSH**
+for the single-worker stage-1 pilot, and keep the gateway only as the fallback
+if SSH fails a stated requirement. The gateway harness stays as the reference
+for the binding, fencing and evidence rules, which apply to any transport.
+This is a recommendation; the decision is the Director's.
+
+**Original summary (R0):** a stock Temporal frontend with mTLS but no Authorizer gives
 every certificate holder unrestricted API access, including approval signals
 and the workflow task queues. A worker host runs LLM agents, so it must hold
 nothing that can approve, review, schedule or reach Temporal. For the first
@@ -102,7 +110,53 @@ Notes on A–D:
 - **What the overlay is for.** In E it provides reachability and encryption
   only; authorization lives in the gateway.
 
-## 4. Recommendation
+## 3a. Decision comparison (R1): what each stage-1 transport costs
+
+Requirement restated: one remote fixture worker; Temporal stays the only
+scheduler and keeps `maximum_attempts=1`; the worker can never approve,
+review, schedule or reach Temporal; one attempt per approved permit; results
+are worker assertions bound to the exact permit; failures end in a hold that
+only the operator resolves. "Build nothing" is not enough: today there is no
+remote path at all, and a raw overlay to 17233 is option A (unsafe, T1).
+
+| | D. Native Temporal remote worker | S. Restricted controller-initiated SSH | E. Gateway (this harness) |
+|---|---|---|---|
+| New components | Frontend TLS config, an Authorizer and ClaimMapper (JWT issuer, or a custom Go server build to map certificate subjects), separate namespaces, port 17233 on the overlay, UI SSO | `sshd` on the worker (macOS Remote Login), one `authorized_keys` line, a fixed entry script (about 100–150 lines) and a controller activity that runs `ssh` | A new long-lived controller service (about 770 lines in this harness), a new protocol, a private CA with a CRL calendar, a worker polling loop |
+| Who holds a credential to whom | The worker holds a Temporal credential | **The worker holds nothing on the controller.** The controller holds one SSH key for the worker | The worker holds a gateway certificate |
+| Authorization | Per namespace (read, write, worker, admin) [1]. The worker role's exact API set, including whether it can signal, is **not documented**; no task-queue scope is documented | `restrict` disables forwarding, PTY and `~/.ssh/rc`; `command=` forces the entry script and ignores the client's command; `from=` pins the controller; `expiry-time=` bounds the key [8] | Closed per-role allowlist and registry binding (demonstrated) |
+| Approval reachable from the worker? | Only if the namespace split and worker role are right; unverified | **No path exists**: the worker never connects out | No (demonstrated) |
+| Attempt fencing | Our v3r1 permit and worker fence dir; Temporal handles dispatch | Same: v3r1 permit, worker fence dir. No ledger needed: Temporal history holds the attempt, and the worker can't push late results | Needs its own durable ledger (added in R1), offer expiry, leases, late quarantine: partly a second copy of Temporal's job |
+| Disconnect / restart | Activity heartbeat timeout → hold. Worker may still run | SSH drop → the activity fails → hold. The remote run may continue; a read-only `inspect <attempt_id>` verb fetches the receipt for the operator | Lease expiry or restart → hold; late completions quarantined (demonstrated) |
+| Revocation | No CRL/OCSP documented; TLS changes need a restart [1][2] | Delete the key line, `expiry-time=`, or a KRL via `RevokedKeys` [8]. An open session lasts until the controller's wall timeout kills it; sshd has no total-lifetime cap | CRL plus live deny list, per-request expiry check, session cap (demonstrated) |
+| Exposure | Temporal frontend on the overlay | An inbound `sshd` on the worker; must be reachable only from the controller over the overlay. **To verify:** on macOS, Remote Login listens on all interfaces, so this needs the overlay grant plus the packet filter | A gateway port on the controller; worker needs no inbound port (better for a roaming laptop without an overlay) |
+| Negative tests possible here | Need a real Temporal server | Need an `sshd` (not on this Linux host); all are standard OpenSSH behaviour | 41 offline tests (demonstrated) |
+| Operational cost | Highest: server config and restarts, JWT or custom build, namespaces | Lowest: tools already on macOS, one key, one script | Medium: a service to run, a CA, CRL publication every 3 days or it locks everyone out |
+| Reversal | Revert server config | Turn off Remote Login, delete the key | Stop the service, revoke certificates |
+
+**What each still needs from us, whichever is chosen:** the v3r1 permit
+check, the worker fence directory, the exact receipt bytes with digest and
+submitter, closed hold reasons, and operator-only reconciliation. AC-001
+lists these as the project-specific part. None of them is transport.
+
+**Recommendation (R1).** Use **S** for the single-worker fixture pilot. It
+adds the fewest components, the worker holds no credential to the
+controller, and Temporal stays the only scheduler with no second ledger.
+Choose **E** only if a requirement rules S out, for example a worker that
+cannot accept an inbound connection even over the overlay. **D** waits until
+several SDK-native remote workers are needed, and then needs its own review.
+
+**Smallest falsifying experiment (proposed, not authorized):** on the
+MacBook, with Nick's approval, add one `restrict,from=,command=,expiry-time=`
+key for a fixture entry script reachable only over the overlay. Pass if all
+of these hold: a requested shell, PTY, port forward or other command runs
+only the entry script or is refused; a connection from any other address or
+key is refused; a mismatched permit is a pre-reservation hold; a second
+delivery of the same `attempt_id` is `already_reserved`; killing the SSH
+client mid-run leaves a hold, and `inspect` returns the receipt. Fail, and
+revisit E, if Remote Login cannot be confined to the overlay, or if any
+refusal above does not hold.
+
+## 4. Recommendation (R0, kept for the record; see §3a for R1)
 
 ### Stage 1 (initial remote pilot): one authorized worker, option E
 
@@ -134,9 +188,12 @@ Notes on A–D:
 
   | Role | May |
   |---|---|
-  | worker | `poll` its own queue, `claim` / `heartbeat` / `complete` its own offered attempts |
-  | controller (local activity) | `offer`, `expire`, `status` |
-  | operator | `reconcile`, `status`, and (only if remote operation is ever wanted) `signal` |
+  | worker | `poll` offers for its own registry entries, `claim` / `heartbeat` / `complete` them |
+  | controller (local activity) | `offer`, `expire`, `collect`, `status` |
+  | operator (local only in stage 1) | `reconcile`, `status` |
+
+  R1: there is **no** signal or approval operation at all. Approvals stay
+  local to the controller.
 
 - Requests are strict JSON data with exact key sets: no duplicates, bounded
   size, never executed.
@@ -222,10 +279,14 @@ A CRL past its `nextUpdate` makes the gateway **refuse everyone**
 | CRL stale | all handshakes refused (demonstrated) |
 | Certificate expired, not yet valid, wrong CA, revoked or wrong EKU | refused (demonstrated) |
 | Malformed identity (no URI, two SANs, foreign domain) | `identity_rejected` (demonstrated) |
-| Gateway unreachable | the worker can't claim. Offered attempts expire to `held` and are **never re-offered** (demonstrated) |
+| Gateway unreachable | the worker can't claim. Offers expire at their own deadline to `held` and are **never re-offered** (demonstrated) |
 | Connection lost mid-run | the lease expires to `held`. The remote process may still be running: the operator reconciles; nothing auto-replaces it (demonstrated) |
-| Late or stale receipt | rejected as `fenced`, audited, state unchanged (demonstrated) |
-| Receipt digest mismatch | `held` (demonstrated) |
+| Late completion for a held attempt | refused, its bytes quarantined (at most 4) for the operator, state stays `held` (demonstrated) |
+| Stale fence, wrong worker | `fenced`, audited, state unchanged; a stranger cannot hold someone else's attempt (demonstrated) |
+| Receipt digest mismatch, malformed or tampered receipt from the owner | `held` with that reason (demonstrated) |
+| Gateway restart | ledger reopened from disk; every offered or claimed attempt becomes `held` (`restart`); nothing serves until startup reconciliation passes (demonstrated against a fake history) |
+| Ledger disagrees with controller history, or is unreadable or foreign | the gateway refuses to start (demonstrated) |
+| Certificate expires or is revoked during a session | the next request is refused and the session closed (demonstrated) |
 
 ## 6. Cross-host attempt ownership
 
@@ -257,12 +318,50 @@ outlives its lease. The proposal:
   attempt ID. The old record keeps `replaced_by` and its audit trail
   (demonstrated).
 
-**Receipts**
-- The worker uploads the receipt **bytes** (bounded to 8 KiB). The
-  controller stores them with the authenticated submitter.
-- The digest proves consistency between the stored bytes and what Temporal
-  records. It does **not** prove authenticity beyond "this certified worker
-  said so". A remote result is worker-asserted evidence.
+**Receipts** (R1: shared interface v3r1,
+[proposal](../coordination/shared-interface-v3r1-proposal.md))
+- The worker sends the envelope with the exact receipt bytes as strict
+  base64, at most 16384 decoded bytes. The gateway checks the envelope's
+  permit, the embedded permit, state and `simulated`, the digest and the
+  pre/post-reservation evidence rules. It stores the bytes, the digest, the
+  authenticated submitter and the receive time.
+- Provider validation stays with the controller's registered validator. The
+  digest proves only that the stored bytes are the bytes received. A remote
+  result is worker-asserted evidence, not proof of execution.
+
+**Binding (R1)**
+- `offer` takes the full v3r1 permit. The worker must be in the configured
+  registry, and `simulated`, `worker_spec_sha256` and the task kind must
+  match its entry, so fake and live entries never interchange
+  (demonstrated).
+- `claim` and `complete` must present the stored `permit_sha256`. Worker
+  names come only from the registry entries whose principal is the caller's
+  certificate; nothing the caller labels itself is trusted (demonstrated).
+- Principals not on the configured allowlist are refused even with a valid
+  certificate (demonstrated).
+
+**Durability (R1)**
+- The ledger is a SQLite file with WAL and `synchronous=FULL`, one
+  `BEGIN IMMEDIATE` transaction per transition. Deadlines are wall-clock
+  (monotonic time does not survive a restart); a backwards step can only
+  extend a deadline, never revive a held attempt.
+- On start: integrity and schema checks, then reconciliation against the
+  controller's history (attempt ID to permit digest, and whether offered).
+  Any disagreement refuses startup. All offered or claimed attempts become
+  `held`. Nothing is served before this passes (demonstrated with a fake
+  history; real Temporal history is a planned check).
+- Every refusal is written in its own transaction, so it survives the
+  refusal it records (demonstrated with a separate connection).
+
+**Connection and credential limits (R1)**
+- At most 16 concurrent connections (others are closed at once), a 5 s
+  handshake timeout, 30 s idle timeout, 256 requests and 300 s per session,
+  and 64 KiB per request line.
+- On every request the gateway re-checks the certificate's `notAfter`
+  against its clock and the live revocation deny list. Expired or revoked
+  credentials, an expired session, an unknown principal or an oversize
+  frame close the session after the refusal, so an existing session cannot
+  outlive its credential by more than one request (demonstrated).
 
 **Second fence:** the worker keeps its local same-host reservation marker.
 
@@ -272,25 +371,41 @@ a held attempt may still have run.
 
 ## 7. Acceptance criteria
 
-**Demonstrated offline** (`tests/test_remote_security.py`, reference
-gateway, disposable PKI, 127.0.0.1 only):
+**Demonstrated offline** (`tests/test_remote_security.py`, 41 tests,
+reference gateway, disposable PKI, temporary SQLite file, 127.0.0.1 only).
+These show the harness's behaviour, not a deployment:
 - no client certificate, untrusted CA, expired, not yet valid, revoked and
   server-only EKU are all refused;
 - a stale CRL refuses everyone, and a missing CRL refuses to start;
 - a TLS 1.2-only client is refused;
 - the worker refuses an impostor controller (wrong name, wrong CA);
 - malformed identities are rejected;
-- workers can't signal, offer, reconcile, expire or read status;
-- workers can't poll or claim another worker's queue;
+- no remote signal or approval operation exists for any identity;
+- workers can't offer, expire, collect, reconcile or read status;
+- valid certificates outside the allowlist are refused, and audited;
 - operator and controller powers are disjoint;
-- strict request parsing: duplicate keys, extra keys, unknown ops, deep
-  nesting, wrong types and oversize lines;
-- revocation reaches live sessions;
-- a single claim under a race;
-- stale fence and foreign receipt rejected;
-- digest mismatch holds;
-- lease expiry holds and is never re-offered;
-- replacement only by operator reconciliation under a new ID.
+- strict request parsing: duplicate keys, extra keys, unknown ops, NaN,
+  invalid UTF-8, deep nesting and oversize lines;
+- revocation, certificate expiry and session lifetime end live sessions;
+  connection cap, idle timeout and per-session request cap;
+- refusal audit rows are committed despite the refusal;
+- offers bind to the registry (mode, spec digest, kind; fake and live never
+  interchange); claims bind to the permit digest and principal;
+- two attempts of the same kind stay independent; a single claim under a
+  race;
+- exact receipt bytes and submitter stored; replay and conflicting
+  completions refused, the first stands;
+- 14 tampered or malformed receipts each hold the attempt with a closed
+  reason; a stranger's garbage cannot hold someone else's attempt;
+- provider holds: pre-reservation holds must carry no evidence,
+  post-reservation holds must carry their receipt;
+- offer expiry and lease expiry hold and are never re-offered; late
+  completions are quarantined with their bytes;
+- restart holds in-flight attempts, keeps submitted evidence, and refuses
+  to start on any ledger/history disagreement or an unreadable or foreign
+  file;
+- closure only by operator reconciliation, replacement only by an attempt
+  the controller has already offered.
 
 **Planned integration checks.** These are **not** demonstrated. Run them on
 real hosts only after Director review and Nick's approval:
@@ -315,6 +430,9 @@ real hosts only after Director review and Nick's approval:
 9. The UI is still loopback only.
 10. Stage 2 only, with a real Temporal server: a worker identity can't
     signal, can't poll other namespaces, and gets no system role.
+11. Startup reconciliation against **real** Temporal history (not the fake
+    mapping used offline), including a deleted or replaced ledger file.
+12. If option S is chosen (§3a), its experiment replaces checks 4 and 6–8.
 
 ## 8. Staged operator runbook (stops before deployment)
 
@@ -352,6 +470,7 @@ Temporal is untouched throughout.
 5. Tailscale, *Tailnet Lock*: https://tailscale.com/docs/features/tailnet-lock
 6. WireGuard, *Conceptual overview and cryptokey routing*: https://www.wireguard.com/#cryptokey-routing
 7. Temporal Python SDK, `TLSConfig`: https://python.temporal.io/temporalio.service.TLSConfig.html
+8. OpenBSD manual, *sshd(8)* (AUTHORIZED_KEYS FILE FORMAT: `restrict`, `command=`, `SSH_ORIGINAL_COMMAND`, `from=`, `expiry-time=`) and *sshd_config(5)* (`RevokedKeys` with KRL, `TrustedUserCAKeys`, `ClientAliveInterval`): https://man.openbsd.org/sshd, https://man.openbsd.org/sshd_config
 
 Documented facts are cited above. Statements the documentation doesn't
 make are marked as inference, notably that a namespace-scoped worker
