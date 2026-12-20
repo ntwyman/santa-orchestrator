@@ -1,7 +1,9 @@
 # ORCH-007 — Local durable director and agent handoffs (design)
 
-Status: **PROPOSED, pending independent challenge** (Braveheart, #10) and the
-Director's decision. Documentation only. Nothing here authorizes
+Status: **PROPOSED, R1.** Braveheart's independent challenge has been
+answered in [section 11](#11-r1-response-to-the-independent-challenge),
+which supersedes earlier sections where they differ. Awaiting the Director's
+decision. Documentation only. Nothing here authorizes
 implementation, installs, provider calls, watcher or service changes, or merges.
 Author: Bauhaus, 2026-12-20. Base: main `0f48e8e`. Allocation: [#10](https://github.com/ntwyman/santa-orchestrator/issues/10).
 
@@ -300,3 +302,50 @@ server, so roles are assertions (same as v3). Same-host locks do not fence
 another host. Non-interactive subscription auth and quota signalling for
 director and review turns are verified only for Claude's worker contract. CPU
 remains a reservation label.
+
+## 11. R1: response to the independent challenge
+
+Braveheart's [report](https://github.com/ntwyman/santa-orchestrator/issues/10#issuecomment-7893864388)
+and [addendum](https://github.com/ntwyman/santa-orchestrator/issues/10#issuecomment-7893881447)
+were written independently of this design and reach the same core. Each point
+is answered below.
+
+| # | Challenge | Response | Change |
+|---|---|---|---|
+| 1 | Make the Coordinator one run per envelope, not permanent | **Accepted, with one adaptation.** It removes `continue_as_new` and workflow patching from the pilot: a policy change becomes a new envelope and a new run. Adaptation: an unreconciled hold must not vanish when a run ends. A new envelope run **refuses to start** while the previous run reports any unreconciled hold, and it takes the previous run's ID as input so the audit links up | D1 and D2 merge into **D1′** |
+| 2 | Never retry turns on quota; enforce read-only with flags | **Accepted.** Quota marks the director or reviewer `unavailable` until reset, as for workers. Retry happens only on timeout or malformed output, capped per turn and per envelope. Read-only by flags: `--tools ""`, `--permission-prompts none`, `--no-session-persistence`, empty cwd, no `--bare`. Checked in 2.1.353 `--help`: those flags exist. `--max-turns` **does not appear** in 2.1.353's help, so the turn limit is the Activity's wall clock | D3 amended |
+| 3 | Envelope delegation for fake kinds only at first | **Accepted.** The pilot's envelope allows only fake kinds. The first live kind keeps per-attempt approval until its receipts give evidence | D1′ |
+| 4 | Add a latency criterion | **Accepted.** It tests the actual problem in #10 | Acceptance 5 below |
+| 5 | Cut the pilot | **Accepted.** Deferred: `manual` binding, `bind`/`disable`, `answer`, any CLI beyond `status`, the `NeedsOperator` search attribute (a server-side change; use the `board` query instead), stall timer, `continue_as_new` | Pilot scope below |
+| 6 | Per-kind `params` validators are the security boundary; test injection through quoted text | **Accepted.** The registry stays tiny and closed, and each validator has a closed schema | Acceptance 6 below |
+| 7 | D4 fences the same host only | Agreed, as stated | none |
+| — | One portfolio workflow per plan, no child workflows | **Accepted.** Under D1′ there are no per-attempt arm and approve signals left for a child v3 workflow to wait on. Attempts become Activities in the Coordinator. They reuse the v3 `permit`, `same`, `decode_receipt`, `validate` and `hold` functions, not the v3 workflow, with `activity_id` = attempt UUID and one running Activity per role, as in the portfolio spike | Section 4.3 superseded |
+| — | Borrow agent-bridge's quota checkpoint pattern | **Partly.** Checkpoint at a turn boundary and mark the task pending: yes. Automatic "resume at most once": **only for director and review turns**, after the reset time. Never for worker execution, which stays hold-and-reconcile | D3 |
+
+**Revised decisions**
+
+| ID | Decision |
+|---|---|
+| D1′ | Nick approves an envelope (fake kinds only for the pilot). Approval starts one Coordinator run with a fixed workflow ID and a conflict policy that fails. The run ends on expiry, exhaustion or `pause`. A new run refuses to start over unreconciled holds |
+| D3′ | Director and review turns are read-only by flags, retried only on timeout or malformed output, capped per turn and per envelope. Quota means `unavailable` until reset. Worker execution is never retried |
+| D4–D7 | Unchanged. D5 (manual binding) and D6 (no Schedule) are deferred with the pilot cuts |
+
+**Revised pilot scope:** `coord_policy.py`, the Coordinator workflow, fake
+director, fake reviewer, the existing fake worker (`task_fixture` or
+`claude_fake`), `pause`, `reconcile` and a read-only `status`. Estimate well
+under 400 lines plus tests.
+
+**Acceptance additions**
+5. After an accepted review, the next eligible dispatch happens within about
+   5 s with no operator signal and no GitHub involvement (time-skipping
+   excluded, so this is measured on the dev-server run).
+6. A proposal that passes the schema but was steered by quoted agent text into
+   an unregistered kind or out-of-schema params is rejected by policy.
+7. Two concurrent proposals for one role give exactly one dispatch.
+8. Director quota is non-retryable: the role becomes `unavailable` and the
+   state is visible.
+
+**Still Nick's decisions, unchanged and not blocking the fake pilot:** whether
+unattended turns may use subscription logins (Codex docs recommend API keys for
+automation, which would be new spend), and measuring how bounded turns report
+quota exhaustion. Both need separate live authorization.
