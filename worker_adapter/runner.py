@@ -70,11 +70,16 @@ def _stop_group(proc):
     time.sleep(.10)
     try: os.killpg(proc.pid,signal.SIGKILL)
     except ProcessLookupError: pass
+    except PermissionError:
+        # Darwin can return EPERM when only an exited leader remains.
+        # Reap it, but never mask a refusal for a still-running child.
+        if proc.poll() is None:
+            raise
     try: proc.wait(timeout=1)
     except subprocess.TimeoutExpired: return False
     return True
 
-def _capture(proc,deadline,limit):
+def _capture(proc,deadline,limit,cancelled=None):
     out={"stdout":bytearray(),"stderr":bytearray()}
     count=0; failure=""
     with selectors.DefaultSelector() as sel:
@@ -82,6 +87,8 @@ def _capture(proc,deadline,limit):
             os.set_blocking(pipe.fileno(),False)
             sel.register(pipe,selectors.EVENT_READ,key)
         while True:
+            if cancelled is not None and cancelled():
+                failure="cancelled";break
             remaining=deadline-time.monotonic()
             if remaining<=0:
                 failure="wall_timeout";break
