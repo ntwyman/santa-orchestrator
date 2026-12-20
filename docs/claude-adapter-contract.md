@@ -73,7 +73,8 @@ differ or one is silent, this doc says so.
 
 ## The fixed task
 
-One call, attempt `claude-readonly-v1`. Prompt: compute 6 × 7 with no
+One call per controller-issued v3 attempt (a canonical UUIDv4; see
+[claude-local.md](claude-local.md)). Prompt: compute 6 × 7 with no
 tools, answer in field `answer`. Expected structured output `{"answer": 42}`.
 No caller-supplied prompt, flags, executable argument or working directory.
 

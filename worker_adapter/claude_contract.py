@@ -13,7 +13,6 @@ import math
 import os
 import re
 
-ATTEMPT = "claude-readonly-v1"
 PROMPT = ('Compute 6 times 7 mentally. Do not use tools, inspect files, '
           'execute commands, search the web or modify anything. '
           'Reply with the integer result in the "answer" field.')
