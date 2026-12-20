@@ -1,0 +1,85 @@
+# ORCH-006 engineering report: remote worker connectivity
+
+2026-12-20 · Bauhaus · [Allocation](ORCH-004-006.md) · [Threat model and proposal](../docs/remote-worker-security.md) · Issue #4
+
+Status: **READY_FOR_DIRECTOR_REVIEW.** This was one bounded offline pass on
+branch `orch/006-remote-security`, from base `37e797b`. I made no deployment,
+network or credential change, did not touch the loopback Temporal stack, ran
+no provider, and did not edit ORCH-004 or ORCH-005 files.
+
+## Delivered
+
+- `docs/remote-worker-security.md`, covering:
+  - a non-sensitive inventory and an operator checklist;
+  - a threat model (T1–T12);
+  - options A–E compared against vendor documentation;
+  - the recommendation: stage 1 is a controller-side mTLS worker gateway
+    over a deny-by-default overlay, with Temporal kept on loopback and one
+    authorized worker; stage 2 is Temporal frontend mTLS plus an Authorizer
+    plus separate namespaces;
+  - identities, the certificate lifecycle and failure behaviour;
+  - cross-host attempt ownership;
+  - acceptance criteria, split into what is demonstrated and what is
+    planned;
+  - a staged runbook that stops before deployment.
+- `remote_security/pki.py`: a disposable test PKI using the system OpenSSL
+  CLI. It can issue, revoke, and produce current or stale CRLs. Fixtures
+  only.
+- `remote_security/gateway.py`: a reference enforcement boundary. It does
+  TLS 1.3 mTLS with the CRL required, maps a SPIFFE-style URI SAN to a role,
+  enforces a closed per-role allowlist, and keeps an SQLite attempt ledger
+  with atomic claims, fencing, expiry to hold and operator reconciliation.
+  It uses the standard library only, binds to loopback only and executes
+  nothing from requests. **It is not Temporal and not a deployment.**
+- `tests/test_remote_security.py`: 23 tests covering the negative checks and
+  the ownership rules. They skip if `openssl` is absent.
+
+## Environment and commands
+
+Debian 13 aarch64, CPython 3.13.5, OpenSSL 3.5.7. No pip, temporalio,
+Temporal CLI, Docker or `sshd`, and none were installed.
+
+| Command | Result |
+|---|---|
+| `python3 -m unittest -v tests.test_remote_security` | 23 passed, about 12 s, no ResourceWarnings with `-W error::ResourceWarning` |
+| `python3 -m unittest discover -v` | 160 run: 126 passed, 34 skipped (opt-in Temporal SDK tests; SDK not installable here), 0 failures |
+| `python3 -m examples.demo` | PASS |
+
+## Limitations (stated plainly)
+
+- **What the harness does and doesn't show.** It demonstrates OpenSSL's
+  certificate checks through Python `ssl`, and the reference gateway's rules.
+  It does **not** demonstrate Temporal frontend mTLS, any Temporal
+  Authorizer or ClaimMapper, Tailscale, WireGuard or real hosts. Those are
+  the planned integration checks in §7 of the proposal.
+- **One inference.** "A namespace-scoped worker credential can poll every
+  task queue in the namespace" is inferred from the documented per-namespace
+  role model; the documentation doesn't state it. It must be verified on a
+  real server before stage 2.
+- **TLS config changes on Temporal.** The Temporal docs I read mention no
+  TLS certificate hot reload and no CRL or OCSP, and they say configuration
+  changes need a restart. Stage 2 revocation therefore relies on short
+  lifetimes plus removing the overlay device.
+- **The gateway is a reference model.** A production gateway needs its own
+  hardening review: rate limits, connection-age caps, log handling and
+  service supervision.
+- **Inventory gaps.** I have no access to the Mac Studio or the MacBook, so
+  their inventory is reported or pending (operator checklist).
+
+## Interface security review (ORCH-004 PR #7 at 2d4703b, ORCH-005 PR #6 at 7628a59)
+
+Posted on the respective pull requests. In summary, for later cross-host
+use:
+1. Permit `worker` labels must be bound to an authenticated transport
+   identity.
+2. Attempt IDs must be issued centrally and unique, not derived from the
+   task kind.
+3. `receipt_sha256` is worker-asserted consistency, not authenticity; store
+   the bytes together with the authenticated submitter.
+4. Keep `simulated` (or a worker class) in the permit, so fake and live
+   receipts can't satisfy each other's permits.
+5. Put the provider-spec digest in the permit.
+6. Namespace separation is the only native Temporal boundary, and the v2
+   live and v3 fixture queues both sit in `default`. Split namespaces before admitting any remote SDK worker.
+
+None of these block local fake-only work.

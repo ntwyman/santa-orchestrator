@@ -35,6 +35,10 @@ The [ORCH-001 native transport](docs/native-codex-v2.md) is an optional
 one-shot bridge on separate v2 queues. Its [engineering report](coordination/ORCH-001-report.md)
 covers simulated providers only. A live test needs separate operator approval.
 
+[ORCH-006 remote worker security](docs/remote-worker-security.md) is a threat
+model and proposal for remote workers, with an offline mTLS and attempt-fencing
+harness in `remote_security/`. Nothing is deployed; Temporal stays loopback-only.
+
 ## Quick start (Python 3.10+, standard library only)
 
 Run in the repository root:
