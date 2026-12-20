@@ -1,10 +1,23 @@
 """SDK binding for a single locally armed fixture, with no host entry point."""
 import asyncio
 import threading
+from uuid import uuid4
+
+from temporalio.common import WorkflowIDReusePolicy
 
 from temporalio import activity
 
-from temporal_spike.task_contract import ACTIVITY, QUEUE, WORKFLOW, hold
+from temporal_spike.task_contract import ACTIVITY, CONTROL, QUEUE, WORKFLOW, hold, identity
+from temporal_spike.task_workflow import Synthetic
+
+
+async def start_attempt(client, spec):
+    """Explicit new allocation only. Never call to recover an ambiguous start."""
+    identity(spec)
+    attempt = str(uuid4())
+    return await client.start_workflow(
+        Synthetic.run, spec, id=attempt, task_queue=CONTROL,
+        id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE)
 
 
 class SyntheticActivity:

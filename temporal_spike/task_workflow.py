@@ -6,7 +6,7 @@ from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
 
-from .task_contract import ACTIVITY, QUEUE, WALL, WORKFLOW, identity, permit, same, validate
+from .task_contract import ACTIVITY, QUEUE, WALL, WORKFLOW, check_attempt, identity, permit, same, validate
 
 
 @workflow.defn(name=WORKFLOW)
@@ -26,7 +26,8 @@ class Synthetic:
             return
         if self.state == "awaiting_arm":
             try:
-                scope = permit(self.spec, workflow.info().run_id, message.get("arm_id"))
+                scope = permit(self.spec, workflow.info().run_id, message.get("arm_id"),
+                               workflow.info().workflow_id)
             except ValueError:
                 return
             if same(message, dict(scope, role="operator", decision="arm")):
@@ -45,8 +46,8 @@ class Synthetic:
     @workflow.run
     async def run(self, spec: dict) -> dict:
         try:
-            if identity(spec) != workflow.info().workflow_id:
-                raise ValueError
+            identity(spec)
+            check_attempt(workflow.info().workflow_id)
         except ValueError:
             self.state = "denied"
             return self.status()

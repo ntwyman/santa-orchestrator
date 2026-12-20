@@ -5,7 +5,7 @@ import secrets
 import tempfile
 import unittest
 
-from temporal_spike.task_contract import ANSWERS, CONTROL, QUEUE, identity, task
+from temporal_spike.task_contract import ANSWERS, CONTROL, QUEUE, task
 from worker_adapter.task_fixture import Fixture
 
 ENABLED = os.getenv("TEMPORAL_INTEGRATION") == "1"
@@ -13,7 +13,7 @@ if ENABLED:
     from temporalio.testing import WorkflowEnvironment
     from temporalio.worker import Worker, Replayer
     from temporal_spike.task_workflow import Synthetic
-    from worker_adapter.task_activity import SyntheticActivity
+    from worker_adapter.task_activity import SyntheticActivity, start_attempt
 
 
 @unittest.skipUnless(ENABLED, "isolated SDK only")
@@ -42,9 +42,9 @@ class SyntheticTests(unittest.IsolatedAsyncioTestCase):
 
     async def start(self, kind):
         spec = task(kind)
-        self.h = await self.client.start_workflow(Synthetic.run, spec, id=identity(spec), task_queue=CONTROL)
+        self.h = await start_attempt(self.client, spec)
         await self.wait("awaiting_arm")
-        self.fixture = Fixture(self.root, spec, self.h.first_execution_run_id, secrets.token_hex(16))
+        self.fixture = Fixture(self.root, spec, self.h.first_execution_run_id, secrets.token_hex(16), self.h.id)
         self.scope = self.fixture.expected
         await self.signal("approve")
         await self.signal("arm")
@@ -69,7 +69,8 @@ class SyntheticTests(unittest.IsolatedAsyncioTestCase):
         return result
 
     async def test_routes_restart_and_review(self):
-        for kind, answer in ANSWERS.items():
+        for kind in ("multiply", "count", "multiply"):
+            answer = ANSWERS[kind]
             async with self.control():
                 await self.start(kind)
                 async with Worker(self.client, task_queue=QUEUE,
