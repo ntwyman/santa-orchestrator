@@ -5,8 +5,8 @@ import os
 import unittest
 from unittest.mock import patch
 
-from worker_adapter.claude_contract import (FORBIDDEN_FLAGS, PROMPT, REQUIRED_HELP_FLAGS, SCHEMA,
-                                            argv, check_help, contract_env, interpret)
+from worker_adapter.claude_contract import (FORBIDDEN_FLAGS, MAX_TOKENS, PROMPT, REQUIRED_HELP_FLAGS,
+                                            SCHEMA, argv, check_help, contract_env, interpret, preflight)
 
 
 def synthetic(**over):
@@ -24,14 +24,19 @@ class ParserTests(unittest.TestCase):
     def test_success_keeps_only_checked_fields(self):
         reason, result = interpret(synthetic(result="private text"), b"", 0)
         self.assertEqual(reason, "")
-        self.assertEqual(result, {"answer": 42, "estimated_cost_usd": 0.01, "reported_usage":
+        self.assertEqual(result, {"answer": 42, "estimated_cost_usd": 0.01, "unverified": [], "reported_usage":
                                   {"input_tokens": 12, "output_tokens": 7, "cache_read_input_tokens": 3}})
         self.assertNotIn("private text", json.dumps(result))
 
     def test_minimal_documented_fields_suffice(self):
         obj = {"is_error": False, "structured_output": {"answer": 42},
                "usage": {"input_tokens": 1, "output_tokens": 1}}
-        self.assertEqual(interpret(json.dumps(obj).encode(), b"", 0)[0], "")
+        reason, result = interpret(json.dumps(obj).encode(), b"", 0)
+        self.assertEqual(reason, "")
+        # Missing fields are surfaced as unverified, not taken as one turn / no tools.
+        self.assertEqual(result["unverified"], ["type", "subtype", "num_turns", "permission_denials",
+                                                "total_cost_usd"])
+        self.assertNotIn("estimated_cost_usd", result)
 
     def test_wrong_or_invalid_answers(self):
         for answer in ({"answer": 43}, {"answer": 42.0}, {"answer": True}, {"answer": "42"},
@@ -61,9 +66,12 @@ class ParserTests(unittest.TestCase):
     def test_tool_attempts_and_turns_are_held(self):
         denied = [{"tool_name": "Bash", "tool_use_id": "synthetic", "tool_input": {}}]
         self.assertEqual(interpret(synthetic(permission_denials=denied), b"", 0)[0], "tool_use_attempted_and_denied")
-        for turns in (2, 0, "1", None):
+        for turns in (2, 0, -1):
             with self.subTest(turns=turns):
                 self.assertEqual(interpret(synthetic(num_turns=turns), b"", 0)[0], "unexpected_turn_count")
+        for turns in ("1", None):
+            with self.subTest(turns=turns):
+                self.assertEqual(interpret(synthetic(num_turns=turns), b"", 0)[0], "malformed_num_turns")
 
     def test_usage(self):
         for usage in (None, {}, {"input_tokens": -1, "output_tokens": 1},
@@ -71,12 +79,63 @@ class ParserTests(unittest.TestCase):
             with self.subTest(usage=usage):
                 self.assertEqual(interpret(synthetic(usage=usage), b"", 0)[0], "invalid_or_missing_usage")
 
-    def test_cost_is_optional_and_never_trusted_when_odd(self):
-        for cost in (None, -1, "0.01", float("nan")):
+    def test_cost_estimate_bounds(self):
+        for cost in (0, 0.0, 100):
             with self.subTest(cost=cost):
-                reason, result = interpret(synthetic(total_cost_usd=cost), b"", 0)
-                self.assertEqual(reason, "")
-                self.assertNotIn("estimated_cost_usd", result)
+                self.assertEqual(interpret(synthetic(total_cost_usd=cost), b"", 0)[0], "")
+
+    def test_director_r1_regressions(self):
+        """ORCH-003-R1: each of these raised or was accepted before the fix."""
+        cases = {"subtype": [], "total_cost_usd": 10**400, "permission_denials": False}
+        want = {"subtype": "malformed_subtype", "total_cost_usd": "malformed_cost",
+                "permission_denials": "malformed_permission_denials"}
+        for key, value in cases.items():
+            with self.subTest(key=key):
+                self.assertEqual(interpret(synthetic(**{key: value}), b"", 0)[0], want[key])
+        self.assertEqual(interpret(synthetic(usage={"input_tokens": 2**100, "output_tokens": 1}), b"", 0)[0],
+                         "invalid_or_missing_usage")
+        self.assertEqual(interpret(synthetic(), b"Warning: Claude AI usage limit reached", 0)[0],
+                         "possible_provider_quota_warning")
+        self.assertEqual(interpret(synthetic(), b"OAuth token expired; please log in", 0)[0],
+                         "possible_auth_failure_warning")
+
+    def test_present_but_malformed_optional_fields_hold(self):
+        bad = {"subtype": (None, 0, {}, ["success"], True),
+               "num_turns": (None, "1", 1.0, True, [1]),
+               "permission_denials": (None, {}, "", 0, "[]"),
+               "total_cost_usd": (None, -1, -0.5, "0.01", float("nan"), float("inf"), True, 101, 10**400, []),
+               "type": (None, 0, ["result"], {})}
+        for key, values in bad.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    reason, result = interpret(synthetic(**{key: value}), b"", 0)
+                    self.assertNotEqual(reason, "")
+                    self.assertIsNone(result)
+
+    def test_usage_bounds_and_optional_keys(self):
+        ok = interpret(synthetic(usage={"input_tokens": MAX_TOKENS, "output_tokens": 0}), b"", 0)
+        self.assertEqual(ok[0], "")
+        for usage in ({"input_tokens": MAX_TOKENS + 1, "output_tokens": 1},
+                      {"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": -1},
+                      {"input_tokens": 1, "output_tokens": 1, "cache_creation_input_tokens": "3"},
+                      {"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": 2**70}):
+            with self.subTest(usage=usage):
+                self.assertEqual(interpret(synthetic(usage=usage), b"", 0)[0], "invalid_or_missing_usage")
+
+    def test_never_raises_and_output_is_strict_json(self):
+        values = (None, True, 0, -1, 2**100, 10**400, 1.5, "x", [], {}, [[[]]], {"a": {"b": []}})
+        keys = ("type", "subtype", "is_error", "num_turns", "result", "session_id", "structured_output",
+                "total_cost_usd", "usage", "permission_denials")
+        for key in keys:
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    reason, result = interpret(synthetic(**{key: value}), b"\xff", 0)
+                    self.assertIsInstance(reason, str)
+                    json.dumps([reason, result], allow_nan=False)
+        for code in (0, 1, 143, -9):
+            for out in (b"", b"\x00", b'{"is_error":', synthetic(is_error=None)):
+                with self.subTest(code=code, out=out[:20]):
+                    json.dumps(interpret(out, b"\xff\xfe", code), allow_nan=False)
 
     def test_malformed_output(self):
         good = synthetic()
@@ -123,12 +182,30 @@ class ContractTests(unittest.TestCase):
         with patch.dict(os.environ, ambient, clear=True):
             self.assertNotIn("ANTHROPIC_API_KEY", contract_env())
 
+    def test_preflight_is_version_aware(self):
+        help_text = " ".join(REQUIRED_HELP_FLAGS)
+        mac = preflight("2.1.352 (Claude Code)", help_text)
+        self.assertTrue(mac["ready_for_contract"])
+        self.assertTrue(mac["help_checked_for_this_version"])
+        self.assertFalse(mac["live_authorized"])
+        linux = preflight("2.1.353 (Claude Code)", help_text)   # Bauhaus's extension-bundled build
+        self.assertTrue(linux["ready_for_contract"])
+        self.assertFalse(linux["help_checked_for_this_version"])
+        old = preflight("2.1.258 (Claude Code)", help_text)
+        self.assertEqual(old["problems"], ["version_below_minimum"])
+        self.assertEqual(preflight("", help_text)["problems"], ["version_unparsed"])
+        missing = preflight("2.1.353", help_text.replace("--restricted", ""))
+        self.assertEqual(missing["missing_flags"], ["--restricted"])
+        self.assertFalse(missing["ready_for_contract"])
+        self.assertNotIn("/", json.dumps(mac))
+
     def test_help_check(self):
         help_text = " ".join(REQUIRED_HELP_FLAGS)
         self.assertEqual(check_help(help_text), [])
         self.assertEqual(check_help(help_text.replace("--safe-mode", "")), ["--safe-mode"])
         # "--tools" must not be satisfied by "--allowedTools" alone.
         self.assertIn("--tools", check_help(help_text.replace("--tools", "--allowedTools")))
+        self.assertIn("--tools", check_help(help_text.replace("--tools", "--tools-extra")))
 
 
 if __name__ == "__main__":
