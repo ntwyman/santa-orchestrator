@@ -1,4 +1,4 @@
-"""ORCH-002 adversarial repros against ORCH-001 at 72bf9af. Standard library only.
+"""ORCH-002 adversarial repros against ORCH-001 at 72bf9af (run from commit 755bb44). Superseded by test_orch002_r1.py for 6b18dff.
 
 Run from a checkout of the pinned head:
     PYTHONPATH=. python3 -m unittest -v review/orch002/test_orch002_adversarial.py
