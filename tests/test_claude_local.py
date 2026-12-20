@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import uuid
@@ -154,7 +155,8 @@ class Authorization(Base):
 
     def test_bad_identities_are_rejected_at_construction(self):
         for run_id, arm in (("not-a-uuid", ARM), (self.run_id.upper(), ARM), (self.run_id, "A" * 32),
-                            (self.run_id, "a" * 31)):
+                            (self.run_id, "a" * 31), (str(uuid.UUID(int=0)), ARM), (None, ARM),
+                            (self.run_id, None)):
             with self.subTest(run_id=run_id, arm=arm), self.assertRaises(ValueError):
                 ClaudeLocalAdapter(self.root, run_id, arm)
 
@@ -187,7 +189,14 @@ class Recovery(Base):
     def test_cancel_before_launch(self):
         s = self.run_scenario("success", cancelled=lambda: True)
         self.assertEqual((s["state"], s["reason"]), ("hold", "cancelled"))
-        self.assertNotIn("run", self.spawns())
+        self.assertEqual(self.spawns(), [])          # not even --version
+        self.assertIsNotNone(s["receipt_sha256"])    # post-reservation evidence kept
+        verify_receipt(self.root, s)
+
+    def test_cancel_between_version_and_help(self):
+        s = self.run_scenario("success", cancelled=lambda: "--version" in self.spawns())
+        self.assertEqual((s["state"], s["reason"]), ("hold", "cancelled"))
+        self.assertEqual(self.spawns(), ["--version"])
 
     def test_cancel_during_run(self):
         calls = []
@@ -238,8 +247,84 @@ class ReceiptIntegrity(Base):
     def test_shared_state_root_is_refused(self):
         os.chmod(self.root, 0o755)
         s = self.run_scenario("success")
-        self.assertEqual((s["state"], s["reason"]), ("hold", "preflight_or_storage_failure"))
+        self.assertEqual((s["state"], s["reason"], s["receipt_sha256"]), ("hold", "unsafe_state_root", None))
         self.assertEqual(self.spawns(), [])
+        self.assertFalse((self.root / FAKE_ATTEMPT).exists())
+
+
+class DeadlinesAndFaults(Base):
+    def test_one_deadline_covers_help_and_run(self):
+        started = time.monotonic()
+        s = self.run_scenario("slow_help", wall=1)
+        self.assertEqual((s["state"], s["reason"]), ("hold", "wall_timeout"))
+        self.assertLess(time.monotonic() - started, 2.5)   # not 5 s help cap + 1 s run
+        self.assertEqual(self.spawns(), ["--version", "--help"])
+        self.assertIsNone(self.receipt()["execution"])
+
+    def test_cleanup_overrun_is_recorded(self):
+        real = cl._stop_group
+        with patch.object(cl, "_stop_group", lambda proc: real(proc) and False):
+            s = self.run_scenario("hang", wall=0.5)
+        self.assertEqual((s["state"], s["reason"]), ("hold", "wall_timeout"))
+        r = self.receipt()
+        self.assertTrue(r["cleanup_overrun"])
+        self.assertFalse(r["execution"]["direct_child_reaped"])
+        self.assertFalse(r["execution"]["process_tree_proven_stopped"])
+
+    def test_post_run_receipt_read_failure_holds(self):
+        with patch.object(cl, "read_receipt", side_effect=OSError("synthetic storage fault")):
+            s = self.run_scenario("success")
+        self.assertEqual((s["state"], s["reason"], s["receipt_sha256"]), ("hold", "receipt_read_failed", None))
+        self.assertEqual(self.receipt()["state"], "awaiting_review")   # reservation and receipt intact
+        self.assertEqual(self.run_scenario("success")["reason"], "already_reserved")
+
+    def test_storage_fault_on_reservation_write(self):
+        with patch.object(cl, "_write_json", side_effect=OSError("synthetic storage fault")):
+            s = self.run_scenario("success")
+        self.assertEqual((s["state"], s["reason"]), ("hold", "storage_failure"))
+        self.assertTrue((self.root / FAKE_ATTEMPT).is_dir())          # reservation not weakened
+        self.assertEqual(self.spawns(), [])
+        self.assertEqual(self.run_scenario("success")["reason"], "already_reserved")
+
+    def test_storage_fault_while_running_stops_the_child(self):
+        real, calls = cl._write_json, []
+        def flaky(path, data):
+            calls.append(data["state"])
+            if data["state"] == "running":
+                raise OSError("synthetic storage fault")
+            return real(path, data)
+        with patch.object(cl, "_write_json", flaky):
+            s = self.run_scenario("hang", wall=5)
+        self.assertEqual((s["state"], s["reason"]), ("hold", "launch_or_io_failure"))
+        self.assertTrue(self.receipt()["execution"]["direct_child_reaped"])
+
+
+class PathSafety(Base):
+    def test_unsafe_attempts_never_reach_the_filesystem(self):
+        def forbidden(*a, **k):
+            raise AssertionError("filesystem touched")
+        s = self.run_scenario("success")
+        bad_auths = [{**s["authorization"], "attempt": a} for a in
+                     ("../escape", "/etc", FAKE_ATTEMPT + "/..", "", 5, None, ["claude-fixture-v1"])]
+        bad_auths += [{**s["authorization"], "run_id": str(uuid.UUID(int=0))},
+                      {**s["authorization"], "extra": 1}, "claude-fixture-v1", None]
+        with patch.object(cl.os, "open", forbidden), patch.object(cl.Path, "lstat", forbidden):
+            for auth in bad_auths:
+                with self.subTest(auth=str(auth)[:60]), self.assertRaises(RunnerError):
+                    verify_receipt(self.root, {**s, "authorization": auth})
+            for attempt in ("../escape", "/etc/passwd", FAKE_ATTEMPT + "/../x", None, 3):
+                with self.subTest(attempt=attempt), self.assertRaises(RunnerError):
+                    read_receipt(self.root, attempt)
+            # Control: a valid summary does reach the (patched) filesystem calls.
+            with self.assertRaises(AssertionError):
+                verify_receipt(self.root, s)
+
+    def test_malformed_summaries_raise_runner_error_only(self):
+        s = self.run_scenario("success")
+        for summary in ({k: v for k, v in s.items() if k != "result"}, {**s, "extra": 1}, [], "x",
+                        {**s, "receipt_sha256": 5}, {**s, "receipt_sha256": "ab"}):
+            with self.subTest(summary=str(summary)[:50]), self.assertRaises(RunnerError):
+                verify_receipt(self.root, summary)
 
 
 class LiveDisabled(unittest.TestCase):

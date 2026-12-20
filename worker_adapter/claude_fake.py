@@ -39,6 +39,8 @@ def main(args):
         print("2.1.258 (Claude Code)" if scenario == "old_version" else "2.1.352 (Claude Code)")
         return 0
     if args == ["--help"]:
+        if scenario == "slow_help":
+            time.sleep(3)
         flags = [f for f in REQUIRED_HELP_FLAGS if not (scenario == "missing_flag" and f == "--restricted")]
         print("Usage: claude [options]\n" + "\n".join(f"  {f}  synthetic" for f in flags))
         return 0
