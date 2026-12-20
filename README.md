@@ -31,6 +31,10 @@ plan](docs/controller-host.md) for the Apple Silicon deployment gates.
 A [local-only Docker deployment pilot](deployment/README.md) is prepared
 for on-host validation, not yet certified for actual or remote workers.
 
+The [ORCH-001 native transport](docs/native-codex-v2.md) is an optional
+one-shot bridge on separate v2 queues. Its [engineering report](coordination/ORCH-001-report.md)
+covers simulated providers only. A live test needs separate operator approval.
+
 ## Quick start (Python 3.10+, standard library only)
 
 Run in the repository root:

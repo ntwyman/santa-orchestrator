@@ -39,12 +39,20 @@ def pilot_env():
     e["PATH"] = e.get("PATH", os.defpath)
     return e
 
-def check_cli(executable, env):
-    r = subprocess.run([str(executable), "exec", "--help"], env=env,
-                       stdin=subprocess.DEVNULL, capture_output=True,
-                       timeout=5, check=True, text=True)
-    if not all(flag in r.stdout for flag in REQUIRED_FLAGS):
-        raise RunnerError("CLI lacks one or more required safe-pilot flags")
+def check_cli(executable, env, cwd=None, cancelled=None):
+    # The local help command is also bounded. Discard both streams on failure.
+    with subprocess.Popen([str(executable), "exec", "--help"], env=env, cwd=cwd,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, start_new_session=True) as proc:
+        try:
+            streams, reason = _capture(proc, time.monotonic()+5, LIMIT, cancelled)
+        finally:
+            if proc.returncode is None:
+                _stop_group(proc)
+    if reason or proc.returncode or not all(
+            flag.encode() in streams["stdout"] for flag in REQUIRED_FLAGS):
+        raise RunnerError("CLI preflight failed")
+
 
 def interpret(stdout, stderr, returncode):
     # Only classify explicit quota-like provider errors, not generic failure.
@@ -92,10 +100,17 @@ def interpret(stdout, stderr, returncode):
 def run_pilot(root, executable, env, wall_seconds=60):
     # The public CLI fixes the root, executable lookup, wall limit and attempt.
     # Arguments here permit deterministic tests with a fake child.
+    return _run_once(root, ATTEMPT, argv(executable), env, wall_seconds,
+                     {"simulated": False, "approval": "explicit local operator"})
+
+
+def _run_once(root, attempt, command, env, wall_seconds, metadata, cancelled=None,
+              parser=interpret, verify_cli=False):
+    """Private local launch primitive. Command and metadata must be adapter-owned."""
     root = Path(root)
     if root.is_symlink() or not root.is_dir() or root.stat().st_mode & 0o077 or root.stat().st_uid != os.getuid():
         raise RunnerError("private operator-owned pilot state directory required")
-    directory = root / ATTEMPT
+    directory = root / attempt
     try:
         directory.mkdir(mode=0o700)
     except FileExistsError as exc:
@@ -104,9 +119,8 @@ def run_pilot(root, executable, env, wall_seconds=60):
     try: os.fsync(fd)
     finally: os.close(fd)
     status = directory / "status.json"
-    report = {"attempt": ATTEMPT, "state": "reserved", "simulated": False,
-              "wall_limit_seconds": wall_seconds, "sandbox_requested": "read-only",
-              "approval": "explicit local operator"}
+    report = {**metadata, "attempt": attempt, "state": "reserved",
+              "wall_limit_seconds": wall_seconds, "sandbox_requested": "read-only"}
     _write_json(status, report)
     proc = None
     captured = {"stdout": b"", "stderr": b""}
@@ -117,18 +131,24 @@ def run_pilot(root, executable, env, wall_seconds=60):
     try:
         # Empty temporary directory outside the two solver repositories.
         with tempfile.TemporaryDirectory(prefix="santa-codex-pilot-") as work:
-            proc = subprocess.Popen(argv(executable), cwd=work, env=env,
+            if verify_cli and not (cancelled and cancelled()):
+                check_cli(command[0], env, cwd=work, cancelled=cancelled)
+            if cancelled is not None and cancelled():
+                report.update(state="hold", reason="cancelled")
+                _write_json(status, report)
+                return report
+            proc = subprocess.Popen(command, cwd=work, env=env,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, start_new_session=True)
             _write_json(status, {**report, "state": "running", "pid": proc.pid})
-            captured, reason = _capture(proc, started + wall_seconds, LIMIT)
+            captured, reason = _capture(proc, started + wall_seconds, LIMIT, cancelled)
             if reason:
                 reaped = _stop_group(proc)
             else:
                 proc.wait(timeout=1)
                 reaped = True
-                reason, result = interpret(captured["stdout"], captured["stderr"], proc.returncode)
-    except (OSError, subprocess.SubprocessError):
+                reason, result = parser(captured["stdout"], captured["stderr"], proc.returncode)
+    except (OSError, RunnerError, subprocess.SubprocessError):
         reason = "launch_or_io_failure"
         if proc is not None:
             reaped = _stop_group(proc)
@@ -140,6 +160,8 @@ def run_pilot(root, executable, env, wall_seconds=60):
         if proc is not None:
             for f in (proc.stdout, proc.stderr):
                 if f is not None: f.close()
+    if cancelled is not None and cancelled():
+        reason = "cancelled"
     report.update(state="hold" if reason else "awaiting_review", reason=reason,
                   result=result if not reason else None,
                   elapsed_seconds=round(time.monotonic()-started, 3),
