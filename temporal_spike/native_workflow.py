@@ -38,7 +38,7 @@ class NativePilot:
                 return gate.status()
             gate.state = "running"
             receipt = await workflow.execute_activity(
-                ACTIVITY, scope, activity_id=scope["attempt"], task_queue=QUEUE,
+                ACTIVITY, gate.expected, activity_id=scope["attempt"], task_queue=QUEUE,
                 schedule_to_start_timeout=timedelta(seconds=30),
                 start_to_close_timeout=timedelta(seconds=WALL+10),
                 schedule_to_close_timeout=timedelta(seconds=WALL+40),
