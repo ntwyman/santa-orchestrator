@@ -121,11 +121,11 @@ remote path at all, and a raw overlay to 17233 is option A (unsafe, T1).
 
 | | D. Native Temporal remote worker | S. Restricted controller-initiated SSH | E. Gateway (this harness) |
 |---|---|---|---|
-| New components | Frontend TLS config, an Authorizer and ClaimMapper (JWT issuer, or a custom Go server build to map certificate subjects), separate namespaces, port 17233 on the overlay, UI SSO | `sshd` on the worker (macOS Remote Login), one `authorized_keys` line, a fixed entry script (about 100–150 lines) and a controller activity that runs `ssh` | A new long-lived controller service (about 770 lines in this harness), a new protocol, a private CA with a CRL calendar, a worker polling loop |
+| New components | Frontend TLS config, an Authorizer and ClaimMapper (JWT issuer, or a custom Go server build to map certificate subjects), separate namespaces, port 17233 on the overlay, UI SSO | `sshd` on the worker (macOS Remote Login), one `authorized_keys` line, a fixed entry script (about 100–150 lines) and a controller activity that runs `ssh` | A new long-lived controller service (about 700 lines in this harness), a new protocol, a private CA with a CRL calendar, a worker polling loop |
 | Who holds a credential to whom | The worker holds a Temporal credential | **The worker holds nothing on the controller.** The controller holds one SSH key for the worker | The worker holds a gateway certificate |
 | Authorization | Per namespace (read, write, worker, admin) [1]. The worker role's exact API set, including whether it can signal, is **not documented**; no task-queue scope is documented | `restrict` disables forwarding, PTY and `~/.ssh/rc`; `command=` forces the entry script and ignores the client's command; `from=` pins the controller; `expiry-time=` bounds the key [8] | Closed per-role allowlist and registry binding (demonstrated) |
 | Approval reachable from the worker? | Only if the namespace split and worker role are right; unverified | **No path exists**: the worker never connects out | No (demonstrated) |
-| Attempt fencing | Our v3r1 permit and worker fence dir; Temporal handles dispatch | Same: v3r1 permit, worker fence dir. No ledger needed: Temporal history holds the attempt, and the worker can't push late results | Needs its own durable ledger (added in R1), offer expiry, leases, late quarantine: partly a second copy of Temporal's job |
+| Attempt fencing | The ORCH-004 contract permit and worker fence dir; Temporal handles dispatch | Same: contract permit, worker fence dir. No ledger needed: Temporal history holds the attempt, and the worker can't push late results | Needs its own durable ledger (added in R1), offer expiry, leases, late quarantine: partly a second copy of Temporal's job |
 | Disconnect / restart | Activity heartbeat timeout → hold. Worker may still run | SSH drop → the activity fails → hold. The remote run may continue; a read-only `inspect <attempt_id>` verb fetches the receipt for the operator | Lease expiry or restart → hold; late completions quarantined (demonstrated) |
 | Revocation | No CRL/OCSP documented; TLS changes need a restart [1][2] | Delete the key line, `expiry-time=`, or a KRL via `RevokedKeys` [8]. An open session lasts until the controller's wall timeout kills it; sshd has no total-lifetime cap | CRL plus live deny list, per-request expiry check, session cap (demonstrated) |
 | Exposure | Temporal frontend on the overlay | An inbound `sshd` on the worker; must be reachable only from the controller over the overlay. **To verify:** on macOS, Remote Login listens on all interfaces, so this needs the overlay grant plus the packet filter | A gateway port on the controller; worker needs no inbound port (better for a roaming laptop without an overlay) |
@@ -133,8 +133,8 @@ remote path at all, and a raw overlay to 17233 is option A (unsafe, T1).
 | Operational cost | Highest: server config and restarts, JWT or custom build, namespaces | Lowest: tools already on macOS, one key, one script | Medium: a service to run, a CA, CRL publication every 3 days or it locks everyone out |
 | Reversal | Revert server config | Turn off Remote Login, delete the key | Stop the service, revoke certificates |
 
-**What each still needs from us, whichever is chosen:** the v3r1 permit
-check, the worker fence directory, the exact receipt bytes with digest and
+**What each still needs from us, whichever is chosen:** the ORCH-004
+contract's permit check and validator, the worker fence directory, the exact receipt bytes with digest and
 submitter, closed hold reasons, and operator-only reconciliation. AC-001
 lists these as the project-specific part. None of them is transport.
 
@@ -151,7 +151,7 @@ key for a fixture entry script reachable only over the overlay. Pass if all
 of these hold: a requested shell, PTY, port forward or other command runs
 only the entry script or is refused; a connection from any other address or
 key is refused; a mismatched permit is a pre-reservation hold; a second
-delivery of the same `attempt_id` is `already_reserved`; killing the SSH
+delivery of the same `attempt` is `already_reserved`; killing the SSH
 client mid-run leaves a hold, and `inspect` returns the receipt. Fail, and
 revisit E, if Remote Login cannot be confined to the overlay, or if any
 refusal above does not hold.
@@ -318,22 +318,27 @@ outlives its lease. The proposal:
   attempt ID. The old record keeps `replaced_by` and its audit trail
   (demonstrated).
 
-**Receipts** (R1: shared interface v3r1,
-[proposal](../coordination/shared-interface-v3r1-proposal.md))
-- The worker sends the envelope with the exact receipt bytes as strict
-  base64, at most 16384 decoded bytes. The gateway checks the envelope's
-  permit, the embedded permit, state and `simulated`, the digest and the
-  pre/post-reservation evidence rules. It stores the bytes, the digest, the
-  authenticated submitter and the receive time.
-- Provider validation stays with the controller's registered validator. The
-  digest proves only that the stored bytes are the bytes received. A remote
-  result is worker-asserted evidence, not proof of execution.
+**Receipts** (R1: the frozen ORCH-004 R1 contract,
+`temporal_spike/task_contract.py` at `a574e06`)
+- The worker sends the contract's exact canonical receipt bytes (at most
+  8192, ASCII canonical JSON) inside the gateway frame. The gateway calls
+  the contract's own `decode_receipt()` and `validate()` against the stored
+  permit and registry, so it defines no schema of its own. It stores the
+  bytes, their SHA-256, the authenticated submitter and the receive time.
+- One transport detail: a receiptless hold has `receipt_sha256: null`, but
+  `decode_receipt()` always sets it, so the gateway restores null before
+  `validate()` for holds with no evidence and no execution. Flagged on #5
+  for Codex to confirm.
+- The digest proves only that the stored bytes are the bytes received. A
+  remote result is worker-asserted evidence, not proof of execution.
 
 **Binding (R1)**
-- `offer` takes the full v3r1 permit. The worker must be in the configured
-  registry, and `simulated`, `worker_spec_sha256` and the task kind must
-  match its entry, so fake and live entries never interchange
-  (demonstrated).
+- `offer` takes the full contract permit. The gateway accepts it only if
+  the contract's `permit()` re-derives exactly that permit from the
+  registry, so `simulated`, `worker_spec_sha256`, the kind, the limits and
+  the UUIDv4 `attempt` all bind, and fake and live entries never
+  interchange (demonstrated). Each registered worker also needs one
+  allowlisted owner principal in the gateway configuration.
 - `claim` and `complete` must present the stored `permit_sha256`. Worker
   names come only from the registry entries whose principal is the caller's
   certificate; nothing the caller labels itself is trusted (demonstrated).

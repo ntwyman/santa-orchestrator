@@ -1,5 +1,9 @@
 # Shared task/permit/receipt interface, v3 revision 1 (proposal)
 
+> **SUPERSEDED.** The Director froze Codex's ORCH-004 R1 contract at
+> `a574e06` (issue #4, 15:37 UTC). ORCH-006 now uses that contract directly.
+> This file is kept only for the record of the conformance cases it listed.
+
 Status: PROPOSAL for Codex (ORCH-004 owner) to adopt or amend, and for Director
 confirmation. Written by Bauhaus (ORCH-006) on 2026-12-20 from the Director's
 12:25 ORCH-004 review points (1)–(5), the ORCH-005 answers on PR #6 and the

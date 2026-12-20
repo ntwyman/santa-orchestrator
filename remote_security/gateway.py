@@ -13,21 +13,21 @@ It models, with the standard library only, the checks ORCH-006 proposes
 * identity: exactly one SPIFFE-style URI SAN, and the principal must be on a
   configured allowlist; roles come only from that allowlist and the URI;
 * authorization: a closed per-role operation list; no remote approval signal;
-* binding: every offer, claim and completion is tied to the exact permit
-  (shared interface v3r1), its simulation flag and worker spec digest, and the
-  registry principal of the assigned worker;
+* binding: every offer, claim and completion is tied to the exact permit of
+  the frozen ORCH-004 R1 contract (temporal_spike/task_contract.py at
+  a574e06), its simulation flag and worker spec digest, and the registry
+  principal of the assigned worker. The contract's own permit(), decode_receipt()
+  and validate() are called; this module defines no competing schema;
 * ownership: a durable SQLite ledger with offer expiry, single-use claims with a
   fresh fence, lease expiry to hold (never back to offered), fail-closed startup
   reconciliation against controller history, quarantine of late completions and
   closure only through operator reconciliation;
-* evidence: exact receipt bytes, digest and submitter are stored; integrity of
-  the bytes is not proof of execution, and provider validation stays with the
-  controller's registered validator.
+* evidence: the exact canonical receipt bytes (at most 8192), their digest and
+  the authenticated submitter are stored; integrity of the bytes is not proof
+  of execution.
 
 Requests are JSON data. Nothing in a request is executed, opened or resolved.
 """
-import base64
-import binascii
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -39,19 +39,13 @@ import sqlite3
 import ssl
 import threading
 import time
-from uuid import UUID
+
+from temporal_spike import task_contract as contract
 
 DOMAIN = "santa.test"
 URI = re.compile(rf"spiffe://{re.escape(DOMAIN)}/(operator|controller|worker)/([a-z0-9][a-z0-9-]{{0,31}})")
 HEX32 = re.compile(r"[0-9a-f]{32}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
-WORKFLOW_ID = re.compile(r"[A-Za-z0-9._:-]{1,200}")
-DIAGNOSTIC = re.compile(r"[a-z][a-z0-9_]{0,63}")
-
-# Shared interface v3r1 sizes (coordination/shared-interface-v3r1-proposal.md).
-CAPTURE_BYTES = 262144
-RECEIPT_MAX = 16384
-RECEIPT_B64_MAX = 4 * ((RECEIPT_MAX + 2) // 3)      # 21848
 MAX_LINE = 64 * 1024
 # Connection and storage limits (docs/remote-worker-security.md, section 7).
 MAX_CONNECTIONS = 16
@@ -61,17 +55,6 @@ MAX_REQUESTS = 256
 SESSION_SECONDS = 300.0
 MAX_LATE = 4
 
-PERMIT_KEYS = {"task", "workflow_id", "run_id", "attempt_id", "worker", "simulated",
-               "worker_spec_sha256", "arm_id", "wall_seconds", "capture_bytes",
-               "receipt_max_bytes", "reserved_cpu_seconds"}
-SUCCESS_KEYS = {"permit", "state", "answer", "execution", "receipt"}
-HOLD_KEYS = {"permit", "state", "reason", "diagnostic", "execution", "receipt"}
-PRE_RESERVATION = {"permit_mismatch", "wrong_delivery", "already_reserved", "unsafe_state_root"}
-POST_RESERVATION = {"cancelled", "preflight_failed", "wall_timeout", "output_limit",
-                    "invalid_output", "launch_or_io_failure", "cleanup_overrun",
-                    "storage_failure", "receipt_read_failed"}
-NEEDS_RECEIPT = {"preflight_failed", "wall_timeout", "output_limit", "invalid_output",
-                 "launch_or_io_failure", "cleanup_overrun"}
 CLOSES_SESSION = {"revoked", "credential_expired", "session_expired", "identity_rejected",
                   "unknown_principal", "too_large"}
 
@@ -81,13 +64,13 @@ OPS = {
     "whoami": ({"operator", "controller", "worker"}, set()),
     "offer": ({"controller"}, {"permit", "offer_seconds", "lease_seconds"}),
     "poll": ({"worker"}, set()),
-    "claim": ({"worker"}, {"attempt_id", "permit_sha256"}),
-    "heartbeat": ({"worker"}, {"attempt_id", "fence"}),
-    "complete": ({"worker"}, {"attempt_id", "fence", "permit_sha256", "result"}),
-    "expire": ({"controller"}, {"attempt_id"}),
-    "collect": ({"controller"}, {"attempt_id"}),
-    "status": ({"operator", "controller"}, {"attempt_id"}),
-    "reconcile": ({"operator"}, {"attempt_id", "replaced_by"}),
+    "claim": ({"worker"}, {"attempt", "permit_sha256"}),
+    "heartbeat": ({"worker"}, {"attempt", "fence"}),
+    "complete": ({"worker"}, {"attempt", "fence", "permit_sha256", "receipt"}),
+    "expire": ({"controller"}, {"attempt"}),
+    "collect": ({"controller"}, {"attempt"}),
+    "status": ({"operator", "controller"}, {"attempt"}),
+    "reconcile": ({"operator"}, {"attempt", "replaced_by"}),
 }
 
 
@@ -99,8 +82,7 @@ class StartupRefused(Exception):
     """The ledger cannot be trusted; the gateway must not serve."""
 
 
-def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+canonical = contract.canonical          # the frozen contract's encoding, for permit_sha256
 
 
 def sha256(data):
@@ -120,17 +102,6 @@ def _no_constants(name):
 
 def strict_json(data):
     return json.loads(data, object_pairs_hook=_unique, parse_constant=_no_constants)
-
-
-@dataclass(frozen=True)
-class WorkerEntry:
-    """Controller-side registry entry. The only source of worker, mode and spec."""
-    name: str
-    principal: str            # authenticated identity, spiffe://santa.test/worker/<name>
-    simulated: bool
-    worker_spec_sha256: str
-    receipt_format: str
-    kinds: frozenset
 
 
 def principal_of(peercert):
@@ -166,114 +137,71 @@ def client_context(ca_file, cert_file=None, key_file=None, *, minimum=ssl.TLSVer
     return ctx
 
 
-# ---- shared interface v3r1 checks (structure and binding only) ----
+# ---- binding to the frozen ORCH-004 R1 contract ----
+
+def valid_attempt(value):
+    try:
+        contract.check_attempt(value)
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return True
+
 
 def check_permit(p, registry):
-    """Return the WorkerEntry if p is a well-formed v3r1 permit for a registered worker."""
-    if type(p) is not dict or p.keys() != PERMIT_KEYS:
+    """Accept p only if the contract re-derives exactly this permit from its own registry."""
+    if type(p) is not dict or type(p.get("task")) is not dict:
         raise Denied("bad_permit")
-    t = p["task"]
-    if (type(t) is not dict or t.keys() != {"version", "kind", "input_sha256"}
-            or type(t["version"]) is not int or t["version"] != 3 or type(t["kind"]) is not str
-            or type(t["input_sha256"]) is not str or not HEX64.fullmatch(t["input_sha256"])):
-        raise Denied("bad_permit")
-    try:
-        run = UUID(p["run_id"]) if type(p["run_id"]) is str else None
-    except ValueError:
-        run = None
-    ints = ("wall_seconds", "capture_bytes", "receipt_max_bytes", "reserved_cpu_seconds")
-    if (run is None or str(run) != p["run_id"] or not run.int
-            or type(p["workflow_id"]) is not str or not WORKFLOW_ID.fullmatch(p["workflow_id"])
-            or any(type(p[k]) is not str or not HEX32.fullmatch(p[k]) for k in ("attempt_id", "arm_id"))
-            or type(p["worker_spec_sha256"]) is not str or not HEX64.fullmatch(p["worker_spec_sha256"])
-            or type(p["simulated"]) is not bool or type(p["worker"]) is not str
-            or any(type(p[k]) is not int for k in ints)
-            or not 1 <= p["wall_seconds"] <= 600 or not 0 <= p["reserved_cpu_seconds"] <= 3600
-            or p["capture_bytes"] != CAPTURE_BYTES or p["receipt_max_bytes"] != RECEIPT_MAX):
-        raise Denied("bad_permit")
-    entry = registry.get(p["worker"])
-    if entry is None:
+    if type(p.get("worker")) is not str or p["worker"] not in registry:
         raise Denied("unregistered_worker")
-    if (p["simulated"] is not entry.simulated or p["worker_spec_sha256"] != entry.worker_spec_sha256
-            or t["kind"] not in entry.kinds):
-        raise Denied("registry_mismatch")
-    return entry
-
-
-def open_receipt(r, entry):
-    """Decode a Receipt object into its exact bytes and parsed JSON object."""
-    if (type(r) is not dict or r.keys() != {"format", "sha256", "b64"}
-            or r["format"] != entry.receipt_format or type(r["sha256"]) is not str
-            or not HEX64.fullmatch(r["sha256"]) or type(r["b64"]) is not str
-            or len(r["b64"]) > RECEIPT_B64_MAX):
-        raise Denied("invalid_receipt")
     try:
-        raw = binascii.a2b_base64(r["b64"], strict_mode=True)
-    except (binascii.Error, ValueError):
-        raise Denied("invalid_receipt")
-    if not raw or len(raw) > RECEIPT_MAX or base64.b64encode(raw).decode("ascii") != r["b64"]:
-        raise Denied("invalid_receipt")
-    if sha256(raw) != r["sha256"]:
-        raise Denied("receipt_digest_mismatch")
-    try:
-        obj = strict_json(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError, RecursionError):
-        raise Denied("invalid_receipt")
-    if type(obj) is not dict:
-        raise Denied("invalid_receipt")
-    return raw, obj
+        pinned = contract.permit(p["task"], p["run_id"], p["arm_id"], p["attempt"], p["worker"], registry)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise Denied("bad_permit")
+    if not contract.same(p, pinned):
+        raise Denied("registry_mismatch")   # simulated, spec digest, limits or extra keys differ
+    return pinned
 
 
-def check_result(res, permit, entry):
-    """Check a Success/Hold envelope against the stored permit. Returns receipt bytes or None.
+def check_receipt(receipt, permit, registry):
+    """Exact canonical receipt bytes -> (bytes, result) only if the contract validates them.
 
-    Structural and binding checks only. The controller still runs the provider's
-    registered validator on the stored bytes; nothing here proves execution.
+    decode_receipt() enforces canonical form, size (8192) and no duplicate keys;
+    validate() re-pins the permit and runs the registered worker verifier. The
+    digest shows only that these are the bytes received; contents are worker
+    assertions, not proof of execution.
     """
-    if type(res) is not dict or res.get("state") not in ("awaiting_review", "hold"):
+    if type(receipt) is not str:
         raise Denied("invalid_receipt")
-    hold = res["state"] == "hold"
-    if res.keys() != (HOLD_KEYS if hold else SUCCESS_KEYS):
+    try:
+        raw = receipt.encode("ascii")
+        result = contract.decode_receipt(raw)
+    except (UnicodeEncodeError, ValueError):
         raise Denied("invalid_receipt")
-    if type(res["permit"]) is not dict or canonical(res["permit"]) != canonical(permit):
-        raise Denied("permit_mismatch")
-    if res["execution"] is not None and type(res["execution"]) is not dict:
-        raise Denied("invalid_receipt")
-    if hold:
-        reason, diag = res["reason"], res["diagnostic"]
-        if type(reason) is not str or reason not in PRE_RESERVATION | POST_RESERVATION:
-            raise Denied("invalid_receipt")
-        if diag is not None and (type(diag) is not str or not DIAGNOSTIC.fullmatch(diag)):
-            raise Denied("invalid_receipt")
-        evidence = res["receipt"] is not None or res["execution"] is not None
-        if reason in PRE_RESERVATION and evidence:
-            raise Denied("invalid_receipt")
-        if reason in NEEDS_RECEIPT and res["receipt"] is None:
-            raise Denied("invalid_receipt")
-        if res["receipt"] is None:
-            return None
-    elif type(res["answer"]) is not int or type(res["execution"]) is not dict:
-        raise Denied("invalid_receipt")
-    raw, obj = open_receipt(res["receipt"], entry)
-    if (type(obj.get("permit")) is not dict or canonical(obj["permit"]) != canonical(permit)
-            or obj.get("state") != res["state"] or obj.get("simulated") is not permit["simulated"]):
+    if (result.get("state") == "hold" and result.get("evidence") is None
+            and result.get("execution") is None):
+        # A receiptless hold has receipt_sha256 null in the contract, but
+        # decode_receipt always sets it. Restore null so validate() applies
+        # the receiptless rule; the transported bytes are still stored and
+        # hashed. Flagged on #5 for Codex to confirm.
+        result = dict(result, receipt_sha256=None)
+    if contract.validate(result, permit, registry) is not result:
         raise Denied("invalid_receipt")
     return raw
 
 
 # ---- durable attempt ledger ----
 
-SCHEMA_VERSION = "orch006-ledger-2"
+SCHEMA_VERSION = "orch006-ledger-3"
 SCHEMA = """
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE attempt(id TEXT PRIMARY KEY, worker TEXT NOT NULL, permit TEXT NOT NULL,
   permit_sha256 TEXT NOT NULL,
   state TEXT NOT NULL CHECK(state IN ('offered','claimed','submitted','held','reconciled')),
   hold_reason TEXT, offer_deadline REAL NOT NULL, lease REAL NOT NULL, lease_deadline REAL,
-  fence_sha TEXT, result TEXT, receipt BLOB, receipt_sha256 TEXT, submitter TEXT,
-  received_at REAL, replaced_by TEXT);
+  fence_sha TEXT, receipt BLOB, receipt_sha256 TEXT, submitter TEXT, received_at REAL,
+  replaced_by TEXT);
 CREATE TABLE late(seq INTEGER PRIMARY KEY, attempt TEXT NOT NULL, submitter TEXT NOT NULL,
-  received_at REAL NOT NULL, result TEXT NOT NULL, receipt BLOB, receipt_sha256 TEXT);
+  received_at REAL NOT NULL, receipt BLOB NOT NULL, receipt_sha256 TEXT NOT NULL);
 CREATE TABLE audit(seq INTEGER PRIMARY KEY, at REAL NOT NULL, attempt TEXT, event TEXT NOT NULL,
   actor TEXT NOT NULL);
 """
@@ -364,7 +292,7 @@ class Ledger:
     def startup(self, history):
         """Fail-closed reconciliation against controller (Temporal) history.
 
-        history maps attempt_id -> {"permit_sha256": str, "offered": bool}, read
+        history maps attempt (UUIDv4) -> {"permit_sha256": str, "offered": bool}, read
         from the workflows the controller owns. Rules:
           * a ledger attempt unknown to history, or with a different permit
             digest, refuses startup (operator inspection; nothing is guessed);
@@ -395,7 +323,7 @@ class Ledger:
 
     def offer(self, permit, offer_seconds, lease, actor):
         self._serving()
-        attempt, body = permit["attempt_id"], canonical(permit)
+        attempt, body = permit["attempt"], canonical(permit)
 
         def fn(db):
             if db.execute("SELECT 1 FROM attempt WHERE id=?", (attempt,)).fetchone():
@@ -422,7 +350,7 @@ class Ledger:
                 if now >= deadline:
                     self._hold(db, attempt, "offer_expired", actor)
                 else:
-                    live.append({"attempt_id": attempt, "permit": json.loads(permit)})
+                    live.append({"attempt": attempt, "permit": json.loads(permit)})
             return live
         return self._tx(fn)
 
@@ -465,7 +393,7 @@ class Ledger:
         return self._commit_even_if_denied(fn)
 
     def complete(self, attempt, workers, fence, permit_sha256, verdict, submitter, actor):
-        """verdict is (canonical_result, receipt_bytes_or_None) or the Denied from check_result.
+        """verdict is the exact receipt bytes, or the Denied from check_receipt.
 
         Ownership is checked first so a stranger's garbage cannot hold someone
         else's attempt. A bad envelope from the fenced owner holds the attempt.
@@ -480,11 +408,8 @@ class Ledger:
             if (state == "held" and owner in workers and digest == permit_sha256
                     and not isinstance(verdict, Denied)):
                 if db.execute("SELECT COUNT(*) FROM late WHERE attempt=?", (attempt,)).fetchone()[0] < MAX_LATE:
-                    result, raw = verdict
-                    db.execute("INSERT INTO late(attempt,submitter,received_at,result,receipt,receipt_sha256) "
-                               "VALUES (?,?,?,?,?,?)",
-                               (attempt, submitter, self.clock(), result.decode(), raw,
-                                sha256(raw) if raw is not None else None))
+                    db.execute("INSERT INTO late(attempt,submitter,received_at,receipt,receipt_sha256) "
+                               "VALUES (?,?,?,?,?)", (attempt, submitter, self.clock(), verdict, sha256(verdict)))
                     self._audit(db, attempt, "late_completion_quarantined", actor)
                 raise Denied("not_claimed")
             self._owned(db, attempt, workers, fence, actor)
@@ -494,11 +419,9 @@ class Ledger:
             if isinstance(verdict, Denied):
                 self._hold(db, attempt, str(verdict), actor)
                 raise verdict
-            result, raw = verdict
-            db.execute("UPDATE attempt SET state='submitted', fence_sha=NULL, result=?, receipt=?, "
-                       "receipt_sha256=?, submitter=?, received_at=? WHERE id=?",
-                       (result.decode(), raw, sha256(raw) if raw is not None else None, submitter,
-                        self.clock(), attempt))
+            db.execute("UPDATE attempt SET state='submitted', fence_sha=NULL, receipt=?, receipt_sha256=?, "
+                       "submitter=?, received_at=? WHERE id=?",
+                       (verdict, sha256(verdict), submitter, self.clock(), attempt))
             self._audit(db, attempt, "submitted", actor)
         return self._commit_even_if_denied(fn)
 
@@ -519,14 +442,13 @@ class Ledger:
 
     def collect(self, attempt):
         with self.lock:
-            row = self.db.execute("SELECT state, result, receipt, submitter FROM attempt WHERE id=?",
+            row = self.db.execute("SELECT state, receipt, receipt_sha256, submitter FROM attempt WHERE id=?",
                                   (attempt,)).fetchone()
         if row is None:
             raise Denied("unknown_attempt")
         if row[0] != "submitted":
             raise Denied("not_submitted")
-        return {"result": json.loads(row[1]), "submitter": row[3],
-                "receipt_b64": base64.b64encode(row[2]).decode() if row[2] is not None else None}
+        return {"receipt": row[1].decode("ascii"), "receipt_sha256": row[2], "submitter": row[3]}
 
     def reconcile(self, attempt, replaced_by, actor):
         """Operator closes a held attempt, optionally naming an already-offered replacement."""
@@ -565,7 +487,8 @@ class Ledger:
 @dataclass
 class Gateway:
     ledger: Ledger
-    registry: dict                                    # worker name -> WorkerEntry
+    registry: dict                                    # contract registry: worker name -> WorkerSpec
+    owners: dict                                      # worker name -> principal URI (gateway config)
     principals: frozenset                             # allowlist of "role/name"
     clock: object = time.time
     denied_serials: set = field(default_factory=set)
@@ -575,8 +498,8 @@ class Gateway:
         """Authorize and run one request. Every refusal is persisted to the audit log."""
         actor, attempt, op = "unknown", None, "-"
         if type(request) is dict:
-            if type(request.get("attempt_id")) is str and HEX32.fullmatch(request["attempt_id"]):
-                attempt = request["attempt_id"]
+            if valid_attempt(request.get("attempt")):
+                attempt = request["attempt"]
             if request.get("op") in OPS:
                 op = request["op"]
         try:
@@ -612,17 +535,19 @@ class Gateway:
         if op == "whoami":
             return {"role": role, "name": name}
         if op == "offer":
-            entry = check_permit(request["permit"], self.registry)
+            permit = check_permit(request["permit"], self.registry)
             o, lease = request["offer_seconds"], request["lease_seconds"]
             if type(o) is not int or not 1 <= o <= 3600 or type(lease) is not int or not 1 <= lease <= 3600:
                 raise Denied("bad_request")
-            if "worker/" + entry.principal.rsplit("/", 1)[1] not in self.principals:
-                raise Denied("unknown_principal")
-            return {"permit_sha256": self.ledger.offer(request["permit"], o, float(lease), actor)}
+            owner = self.owners.get(permit["worker"])
+            m = URI.fullmatch(owner) if type(owner) is str else None
+            if not m or m.group(1) != "worker" or f"worker/{m.group(2)}" not in self.principals:
+                raise Denied("unknown_principal")   # every registered worker needs one allowlisted owner
+            return {"permit_sha256": self.ledger.offer(permit, o, float(lease), actor)}
         if op == "poll":
             return {"offered": self.ledger.poll(self._workers(name), actor)}
-        attempt = request["attempt_id"]
-        if type(attempt) is not str or not HEX32.fullmatch(attempt):
+        attempt = request["attempt"]
+        if not valid_attempt(attempt):
             raise Denied("bad_request")
         if op == "claim":
             digest = request["permit_sha256"]
@@ -640,11 +565,11 @@ class Gateway:
             digest = request["permit_sha256"]
             if type(digest) is not str or not HEX64.fullmatch(digest):
                 raise Denied("bad_request")
-            permit = self.ledger.permit(attempt)
             try:
-                raw = check_result(request["result"], permit, self.registry[permit["worker"]])
-                verdict = (canonical(request["result"]), raw)
+                verdict = check_receipt(request["receipt"], self.ledger.permit(attempt), self.registry)
             except Denied as exc:
+                if str(exc) == "unknown_attempt":
+                    raise
                 verdict = exc
             self.ledger.complete(attempt, workers, fence, digest, verdict,
                                  f"spiffe://{DOMAIN}/worker/{name}", actor)
@@ -656,7 +581,7 @@ class Gateway:
             return self.ledger.collect(attempt)
         if op == "reconcile":
             new = request["replaced_by"]
-            if new is not None and (type(new) is not str or not HEX32.fullmatch(new)):
+            if new is not None and not valid_attempt(new):
                 raise Denied("bad_request")
             self.ledger.reconcile(attempt, new, actor)
             return {}
@@ -665,7 +590,7 @@ class Gateway:
     def _workers(self, principal_name):
         """Registry entries whose principal is this certificate. Labels are never trusted."""
         uri = f"spiffe://{DOMAIN}/worker/{principal_name}"
-        names = frozenset(e.name for e in self.registry.values() if e.principal == uri)
+        names = frozenset(name for name, owner in self.owners.items() if owner == uri and name in self.registry)
         if not names:
             raise Denied("unknown_principal")
         return names
