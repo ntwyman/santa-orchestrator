@@ -98,8 +98,12 @@ def _verify(body):
             "cleanup_overrun", "guarantees", "local_status_sha256"}
     if type(ev) is not dict or ev.keys() != keys:
         return False
+    g = ev["guarantees"]
+    if (type(g) is not dict or g.keys() != GUARANTEES.keys()
+            or any(type(v) is not bool or v is not GUARANTEES[k] for k, v in g.items())):
+        return False      # exact static table; 0/1 may not stand in for False/True
     if (ev["simulated"] is not True or body["permit"]["simulated"] is not True
-            or ev["adapter"] != ADAPTER or ev["guarantees"] != GUARANTEES
+            or ev["adapter"] != ADAPTER
             or type(ev["cleanup_overrun"]) is not bool or type(ev["security_fields_verified"]) is not bool
             or not _is_digest(ev["local_status_sha256"])):
         return False
@@ -126,7 +130,8 @@ def _verify(body):
     if body["state"] == "awaiting_review":
         # A success needs a clean preflight, observed usage and no cleanup overrun.
         return (ev["cleanup_overrun"] is False and probs == []
-                and set(contract.USAGE_REQUIRED) <= set(usage) and ev["cli_version"] is not None)
+                and set(contract.USAGE_REQUIRED) <= set(usage) and ev["cli_version"] is not None
+                and tuple(map(int, ev["cli_version"].split("."))) >= contract.MIN_VERSION)
     # Holds: no usage or unverified claims, and the diagnostic must agree with the evidence.
     if usage or unv or cost is not None or unk is not None:
         return False

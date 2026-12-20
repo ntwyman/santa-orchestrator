@@ -250,11 +250,27 @@ class Tamper(Base):
                      {**s, "evidence": {**ev, "security_fields_verified": False}},
                      {**s, "evidence": {**ev, "local_status_sha256": "x"}},
                      {**s, "evidence": {**ev, "reported_usage": {"input_tokens": 10**12, "output_tokens": 1}}}]
+        g = ev["guarantees"]
+        mutations += [{**s, "evidence": {**ev, "cli_version": v}} for v in ("0.0.0", "2.1.258", "1.99.999")]
+        mutations += [{**s, "evidence": {**ev, "guarantees": {**g, k: int(v)}}} for k, v in g.items()]
+        mutations += [{**s, "evidence": {**ev, "guarantees": {k: v for k, v in g.items() if k != "os_sandbox"}}},
+                      {**s, "evidence": {**ev, "guarantees": {**g, "extra": False}}},
+                      {**s, "evidence": {**ev, "guarantees": [list(i) for i in g.items()]}}]
         held = v3.hold(self.expected, "invalid_receipt")
         self.assertEqual(v3.validate({**s, "receipt_sha256": "0" * 64}, self.expected, self.registry), held)
         for m in mutations:
             with self.subTest(m=str(m)[:80]):
                 self.assertEqual(v3.validate(resign(m), self.expected, self.registry), held)
+
+    def test_minimum_version_boundary_and_older_cli_holds(self):
+        s = self.run_scenario("success")
+        ok = resign({**s, "evidence": {**s["evidence"], "cli_version": "2.1.259"}})
+        self.assertEqual(v3.validate(ok, self.expected, self.registry), ok)        # control: the minimum passes
+        self.tearDown(); self.setUp()
+        h = self.run_scenario("old_version")                                       # a hold may report an older CLI
+        self.assertEqual((h["provider_reason"], h["evidence"]["cli_version"]),
+                         ("preflight_version_below_minimum", "2.1.258"))
+        self.assertControllerAccepts(h)
 
     def test_tampered_hold_is_held(self):
         s = self.run_scenario("quota")
@@ -263,7 +279,8 @@ class Tamper(Base):
                {**s, "reason": "wall_timeout"},                   # controller reason with a provider code
                {**s, "provider_reason": "preflight_version_unparsed"},
                {**s, "evidence": {**s["evidence"], "reported_usage": {"input_tokens": 1, "output_tokens": 1}}},
-               {**s, "evidence": {**s["evidence"], "unverified": ["type"]}}]
+               {**s, "evidence": {**s["evidence"], "unverified": ["type"]}},
+               {**s, "evidence": {**s["evidence"], "guarantees": {**s["evidence"]["guarantees"], "os_sandbox": 0}}}]
         for m in bad:
             with self.subTest(m=str(m)[:80]):
                 self.assertEqual(v3.validate(resign(m), self.expected, self.registry)["reason"], "invalid_receipt")

@@ -1,8 +1,8 @@
 # Local Claude Code adapter (ORCH-005, fake-only)
 
-Status: READY_FOR_DIRECTOR_REVIEW (revision R2: integration with the frozen
-ORCH-004 R1 contract at `a574e06`, per the Director's 15:37 instruction on
-issue #3). Allocation: [ORCH-005](../coordination/ORCH-004-006.md), issue #3.
+Status: READY_FOR_DIRECTOR_REVIEW (revision R3: the Director's two verifier
+fixes from the 16:18 review of R2, on top of Codex's decoder fix `8729f74`;
+R2 integrated the frozen ORCH-004 contract at `a574e06`). Allocation: [ORCH-005](../coordination/ORCH-004-006.md), issue #3.
 Author: Braveheart, 2026-12-20.
 
 Code: `worker_adapter/claude_local.py` (adapter), `worker_adapter/claude_fake.py`
@@ -109,9 +109,13 @@ local_status_sha256}`.
 
 `verify_claude` checks exactly these keys and types. It bounds tokens
 (≤ 10 M) and cost (0–100), requires `simulated` true in both permit and
-evidence, and requires the static guarantees table. It also checks:
-- **Success:** a clean preflight, the required usage keys, and
-  `cleanup_overrun` false.
+evidence, and requires the static guarantees table exactly: the same keys, and every
+value a real `bool` identical to the static one, so `0`/`1` can't stand in for
+`False`/`True`. It also checks:
+- **Success:** a clean preflight, the required usage keys, `cleanup_overrun`
+  false, and a CLI version numerically at least 2.1.259. A hold may report an
+  older version, because that is what `preflight_version_below_minimum`
+  records.
 - **Holds:** no usage, unverified list or cost.
 - **Consistency:** `security_fields_verified` agrees with `unverified`. For
   `provider_hold`, the code must agree with the evidence: `cleanup_overrun`
@@ -170,9 +174,9 @@ never implies one turn or no tool use was observed.
 
 ## Tests
 
-Darwin arm64, Python 3.15.3, branch base `0be24c0` + merged `a574e06`:
+Darwin arm64, Python 3.15.3, branch base `0be24c0` + merged `a574e06` and `8729f74`:
 
-    python3 -m unittest tests.test_claude_local -v   # 41 tests
+    python3 -m unittest tests.test_claude_local -v   # 42 tests
     python3 -m unittest discover                      # full suite
     python3 -m examples.demo
 
@@ -188,11 +192,15 @@ Covered, by Director category:
   or missing keys, and a changed wall limit. Each returns a valid receiptless
   `permit_mismatch` with no reservation or spawn. `count` can't be issued for
   the Claude worker, and the default registry is untouched.
-- **Tamper**: 13 re-signed success mutations and 7 re-signed hold mutations,
+- **Tamper**: 26 re-signed success mutations and 8 re-signed hold mutations,
   all rejected by `validate`. They include an unknown or missing provider
   code, a `cleanup_overrun` code without evidence, a controller reason paired
   with a provider code, a forged success over an overrun, and edited local
-  status or wire bytes. Symlinked and group-readable receipts are refused.
+  status or wire bytes. R3 added CLI versions below the minimum (0.0.0,
+  2.1.258, 1.99.999) on a success, with 2.1.259 as a passing control and a
+  real old-version hold accepted; and every guarantee replaced by `0`/`1`,
+  a missing key, an extra key and a list form. Symlinked and group-readable
+  receipts are refused.
 - **Bounded evidence**: receipt sizes across six scenarios stay under half
   the limit, and oversize evidence is never published.
 - **Deadline before spawn**: with the clock past the deadline, nothing
