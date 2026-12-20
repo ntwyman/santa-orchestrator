@@ -349,3 +349,164 @@ under 400 lines plus tests.
 unattended turns may use subscription logins (Codex docs recommend API keys for
 automation, which would be new spend), and measuring how bounded turns report
 quota exhaustion. Both need separate live authorization.
+
+## 12. Fake-only pilot implementation (Director decision 20:37)
+
+Authorization: [Director decision](https://github.com/ntwyman/santa-orchestrator/issues/10#issuecomment-7894109901).
+This is fake-only engineering test authorization. It does not cover live
+providers, unattended subscription use, API spend, production Temporal or merging.
+
+**Base.** #7 merged unchanged at `8729f749b297a15f620bccf81d2d29e687b8fd8a`.
+`git diff 8729f74 -- temporal_spike/task_contract.py temporal_spike/task_workflow.py worker_adapter/task_activity.py worker_adapter/task_fixture.py`
+is empty.
+
+**Files.** All new; no shared file is edited.
+
+| File | Lines | Role |
+|---|---|---|
+| `temporal_spike/coord_policy.py` | 389 | Pure board, envelope, proposal, review and reconcile policy. No SDK, clock or randomness |
+| `temporal_spike/coord_workflow.py` | 188 | `SantaCoordinatorV1` on queue `santa-coord-v1`: event loop, Activities, `board` query, `pause`/`resume`/`reconcile` Updates |
+| `temporal_spike/coord_status.py` | 19 | Read-only `status`: prints the `board` query as JSON |
+| `worker_adapter/coord_agents.py` | 129 | Fake director, test-identity agents running the v3 local fixture, fake reviewer, same-host agent lock |
+| `tests/test_coord_policy.py` | 296 | 24 pure tests (always run) |
+| `tests/test_coord_temporal.py` | 336 | 15 time-skipping tests (`TEMPORAL_INTEGRATION=1`) and 2 real dev-server tests (`TEMPORAL_PERSISTENCE=1`) |
+
+The code is larger than the R1 estimate ("well under 400 lines"): 596 lines
+of policy, workflow and status, plus 129 lines of fakes. Most of the excess is
+the explicit closed-schema checks.
+
+**Exact semantics (as built)**
+- **One envelope run.** The start helper uses the fixed workflow ID
+  `santa-coord-v1-pilot` with `REJECT_DUPLICATE`. A second start is refused
+  while the run is open and after it closes (test H4/H5). There is no
+  predecessor input and no automatic next envelope. **Limit:** the reuse policy
+  is chosen by the client. A client that deliberately passes a different
+  policy, or uses a fresh namespace, could start another run. As with v3, this
+  is a convention, not a server-side authorization boundary.
+- **Identities.**
+  - Workflow-generated: attempt = `workflow.uuid4()`, arm = 128 bits from
+    `workflow.random()`, run = the actual run ID.
+  - Callers never supply attempt IDs.
+  - Test-only logical agents: `fake-alpha`, `fake-beta`, `fake-gamma` (all bound
+    to `local-fixture-v3`) and `fake-director`. Each has its own queue
+    `santa-coord-agent-<name>-v1`.
+- **Dispatch.**
+  - Policy order: admission order, at most one running Activity per agent.
+  - The 5 CPU-s reservation and the task are recorded in the board before the
+    Activity is scheduled, in the same workflow task, without yielding.
+  - Dispatch happens only if at least the 60 s worker wall plus a 20 s margin
+    remains before the envelope deadline (Codex point 4).
+  - Every Activity, turns included, is `maximum_attempts=1` with a 10 s
+    schedule-to-start limit.
+- **Turns.**
+  - A director turn runs only on a new event: start, attempt outcome, review
+    outcome, reconcile. The director's own admissions do not re-trigger it.
+  - `max_turns` counts every director and review invocation, including failed
+    ones, and is charged before scheduling.
+  - A completed but malformed, stale or failed turn may be followed by a fresh
+    turn, up to `max_turn_retries` consecutive failures. After that the
+    director is `unavailable: failure_cap`.
+  - Quota marks the role `unavailable: quota` with no retry. Timeout or
+    cancellation marks it `unavailable: timeout`, which is treated as uncertain.
+  - A turn that may still be running is never retried before `reconcile`.
+- **Proposals** are validated against the current board (§4.2), with these choices:
+  - `params` must be `{}`, because inputs come only from the v3 registry.
+  - An unavailable assignee or reviewer is rejected (`assignee_unavailable`).
+  - A busy but available assignee is accepted and **queued**, one attempt at a
+    time.
+  - Over-envelope kinds, the task cap and CPU exhaustion are **escalations**;
+    the rest are rejections. All use closed codes and are logged append-only
+    (last 100 of each).
+  - Director `notes` and `escalations` are stored as inert text and passed to
+    the next turn only as the `quoted_notes` data field.
+- **Attempts.**
+  - The pilot binding (`FakeAgent.attempt`) checks namespace-independent
+    delivery facts: workflow type and ID, run ID, queue, activity ID equal to
+    the attempt, and delivery number 1. It then rebuilds the fixture permit
+    through v3 `permit()`.
+  - The Coordinator validates the returned body only against the **stored**
+    permit with v3 `validate`. A returned agent name that differs from the
+    binding gives hold `binding_mismatch`.
+  - Schedule-to-start timeout gives `not_started`, which is terminal. The role
+    becomes unavailable, nothing is re-offered, and later tasks for that role
+    are never dispatched.
+  - Heartbeat or other timeout, cancellation, or worker quota gives a hold
+    (`reconcile` or `quota`). The role is quarantined until reconciled.
+- **Review.**
+  - Only `reviewing` tasks (a v3 `awaiting_review` result) are reviewable.
+  - The verdict must come from the assigned reviewer and match the exact
+    attempt and receipt digest. Otherwise the review counts as a failed review
+    turn, retried up to the cap, then the task becomes `review_missing`.
+  - Review quota leaves the task in review with the reviewer unavailable.
+  - The fake reviewer independently compares the answer with the registry
+    answer.
+- **Dependency unblock** is deterministic and in the same workflow task as
+  the accepting review: all dependencies `accepted` makes a task `ready`. A
+  rejected, held, missing or otherwise terminal dependency makes it `blocked`.
+- **`pause`** stops new turns and dispatch only. In-flight work completes and is
+  recorded, holds stay visible and reconcilable, and the run stays open while
+  paused. `resume` reverses it. Both are idempotent.
+- **`reconcile {target, confirmed_stopped: true}`** applies only to a held task
+  or an unavailable agent. Rejected Updates leave no history event. A task
+  becomes `cancelled` and frees its assignee, and its dependents stay blocked.
+  Nothing is re-executed.
+- **Completion.**
+  - The run closes only when nothing is in flight, it isn't paused, no held
+    task or uncertain role remains, and either the envelope has expired or no
+    open work or director event remains.
+  - Expiry stops new work. A run with a hold stays open past expiry until the
+    hold is reconciled.
+- **Workflow cancellation** requests cancellation of every in-flight Activity
+  and waits (`WAIT_CANCELLATION_COMPLETED`). It records each one as uncertain
+  and returns the board with state `cancelled`. Not covered by a test yet.
+- **`board` query** returns:
+  - tasks, each with its permit, result, review and reason;
+  - agents (state, reason, busy);
+  - reserved CPU, turns, remaining tasks/turns/CPU;
+  - version and a digest of tasks, agents and reserved CPU;
+  - rejections, escalations, notes;
+  - `needs_operator` (holds, unavailable roles, escalation count).
+
+  `python -m temporal_spike.coord_status [address]` prints it.
+
+**Matrix coverage** ([v1](https://github.com/ntwyman/santa-orchestrator/issues/10#issuecomment-7894139156),
+[v1.1](https://github.com/ntwyman/santa-orchestrator/issues/10#issuecomment-7894250341)). Each test names its rows.
+
+| Covered by | Rows |
+|---|---|
+| Time-skipping tests | I1, A1, A3, A4, A5, B1, B2, B7, B8, B9, C1, C2, C3, D2, D3, D5, E1, E2, F1, F3, F4, F5, G1, G2, G3, G4, H3, H4, H5 |
+| Pure tests | A2, B3, B4, B5, B6, C5, D1, D6, D7, F2, H1, H2 |
+| Dev server | J1, F6, F7 |
+| Every SDK test | Invariants I1 (incl. turns), I2 and I6 replay |
+
+Not covered by a dedicated test:
+- C4 (late receipt): Temporal rejects completions after a timeout, and the
+  pilot does not exercise this;
+- K1 as a separate export step: replay runs inline instead;
+- killing a worker *process* (the crash fake stops heartbeating inside the
+  worker);
+- workflow cancellation.
+
+**Commands and results** (Mac Studio, Darwin arm64; standard Python 3.15.3;
+SDK Python 3.14.11 with `temporalio 1.38.0` in the existing approved venv;
+cached 1.38.0 test and dev server binaries via `TEMPORAL_TEST_SERVER_DIR`;
+loopback only; nothing installed):
+
+```sh
+python3 -m unittest tests.test_coord_policy                    # 24/24 OK
+python3 -m unittest discover                                    # 200 run, OK, 59 skipped (opt-in)
+python3 -m examples.demo                                        # exit 0
+TEMPORAL_INTEGRATION=1 "$SDK_PY" -m unittest tests.test_coord_temporal   # 15 OK, 2 skipped (dev server)
+TEMPORAL_PERSISTENCE=1 "$SDK_PY" -m unittest tests.test_coord_temporal.DevServerTests -v
+    # 2 OK; J1 review->dispatch: median 0.014 s, max 0.017 s over 10 runs (target <= 5 s)
+TEMPORAL_INTEGRATION=1 TEMPORAL_PERSISTENCE=1 "$SDK_PY" -m unittest discover
+    # 200 run, OK, 4 skipped (ORCH_COMBINED, Codex's harness)
+```
+
+**Not claimed:**
+- exactly-once process execution: the tests show no duplicate *dispatch*;
+- authenticated roles: signals, Updates and agent names are assertions on an
+  unauthenticated local server;
+- cross-host fencing: the agent lock is same-host only;
+- CPU metering;
+- any behaviour of real CLIs, subscription logins or quota reporting.
