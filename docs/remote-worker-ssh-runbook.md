@@ -32,7 +32,7 @@ Until these are answered, only the offline work in §5 is possible.
 | I2 | Python 3.15.3 | Meets the ≥ 3.10 need. The exact interpreter path for `ForceCommand` is recorded privately, and must be owned by root or the fixture account, not writable by others. |
 | I3 | Remote Login on, admins only, can change | Change "Only these users" to administrators **plus** `santa-fixture`. That widens access by exactly one restricted account. The admin SSH access already there is not part of this experiment. |
 | I4 | A dedicated account can be created | Use a standard, non-admin `santa-fixture` account. |
-| I5 | Same home LAN; controller has no fixed address yet | **A DHCP reservation for the Mac Studio is needed**, because `from=` and the `pf` rule key on it. The controller reaches the MacBook by its LAN address or `.local` name; the pinned host key, not the address, identifies it. |
+| I5 | Same home LAN; controller has no fixed address yet | **A DHCP reservation for the Mac Studio is needed**, because `from=` keys on it. The controller reaches the MacBook by its LAN address or `.local` name; the pinned host key, not the address, identifies it. |
 | I6 | No VPN | Path 1 in §2: same LAN, with no new install. The experiment runs only at home. |
 | I7 | `pf` not in use | Not used: Nick decided against a port filter (decision 1 below). |
 
