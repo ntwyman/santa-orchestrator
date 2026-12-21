@@ -1,4 +1,11 @@
-# Santa Orchestrator — v0.1
+# Santa Orchestrator — v0.1 (Frozen / Reference Only)
+
+> **Status (2026-12-21): Frozen as a reference artifact.** Following a live
+> proof-of-concept recorded in [ADR 002](docs/adr-002-paseo-decision.md)
+> (resolving `#10` and `#12`), active multi-agent Santa research coordination
+> is moving to **Paseo** (`paseo.sh`) paired with a deterministic Docker +
+> exact-oracle verification gate. Temporal development in this repository is
+> paused; existing branches and prototypes are preserved as reference.
 
 A provider-independent, durable research control plane for Nick Twyman's
 multi-agent Santa optimisation project. Existing workers use
